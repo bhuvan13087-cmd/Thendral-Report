@@ -162,16 +162,31 @@ const PhotoManager = {
     { id: 'slot_2704_hss_pinion', category: 'Gear Teeth', tag: '2704_HSS', label: 'High Speed Shaft Pinion Teeth', defaultCaption: 'High Speed Shaft Output Pinion Teeth' }
   ],
 
-  // Client-side high efficiency image compression with strict aspect ratio preservation
-  processImageFile(file, maxWidth = 1200, maxHeight = 900, quality = 0.82) {
+  // Client-side high efficiency image compression with strict aspect ratio preservation and instant memory deallocation
+  processImageFile(file, maxWidth = 1000, maxHeight = 750, quality = 0.80) {
     return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const img = new Image();
-        img.onload = () => {
+      if (!file) {
+        reject(new Error('No file provided.'));
+        return;
+      }
+
+      // Check if URL.createObjectURL is supported (browser environment)
+      const hasObjectURL = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function';
+      const blobUrl = hasObjectURL ? URL.createObjectURL(file) : null;
+      const img = new Image();
+
+      const cleanup = () => {
+        if (blobUrl && hasObjectURL) {
+          try { URL.revokeObjectURL(blobUrl); } catch (e) {}
+        }
+        img.src = '';
+      };
+
+      img.onload = () => {
+        try {
           const canvas = document.createElement('canvas');
-          let width = img.width;
-          let height = img.height;
+          let width = img.naturalWidth || img.width;
+          let height = img.naturalHeight || img.height;
 
           // True aspect-ratio-preserving proportional scale factor
           const scale = Math.min(1, maxWidth / width, maxHeight / height);
@@ -180,17 +195,38 @@ const PhotoManager = {
 
           canvas.width = width;
           canvas.height = height;
-          const ctx = canvas.getContext('2d');
+          const ctx = canvas.getContext('2d', { alpha: false });
           ctx.drawImage(img, 0, 0, width, height);
 
           // Return compressed base64 JPEG
-          resolve(canvas.toDataURL('image/jpeg', quality));
-        };
-        img.onerror = () => reject(new Error('Failed to load image file.'));
-        img.src = e.target.result;
+          const dataUrl = canvas.toDataURL('image/jpeg', quality);
+
+          // CRITICAL MEMORY DEALLOCATION: Immediately release canvas backing memory
+          canvas.width = 0;
+          canvas.height = 0;
+          cleanup();
+
+          resolve(dataUrl);
+        } catch (err) {
+          cleanup();
+          reject(err);
+        }
       };
-      reader.onerror = () => reject(new Error('Failed to read image file.'));
-      reader.readAsDataURL(file);
+
+      img.onerror = () => {
+        cleanup();
+        reject(new Error('Failed to load image file.'));
+      };
+
+      if (blobUrl) {
+        img.src = blobUrl;
+      } else {
+        // Fallback for headless / test environments without createObjectURL
+        const reader = new FileReader();
+        reader.onload = (e) => { img.src = e.target.result; };
+        reader.onerror = () => reject(new Error('Failed to read image file.'));
+        reader.readAsDataURL(file);
+      }
     });
   },
 
@@ -543,3 +579,7 @@ const ReportIdManager = {
 window.PhotoManager = PhotoManager;
 window.PhotoDB = PhotoDB;
 window.ReportIdManager = ReportIdManager;
+
+if (typeof module !== 'undefined') {
+  module.exports = { PhotoManager, PhotoDB, ReportIdManager };
+}

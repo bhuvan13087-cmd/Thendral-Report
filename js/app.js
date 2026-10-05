@@ -959,7 +959,17 @@ class DashboardApp {
   saveDraftToLocalStorage(data, uid = null) {
     if (!data) return;
     try {
-      const json = JSON.stringify(data);
+      // Store lightweight draft omitting base64 payloads to preserve localStorage quota and memory
+      const draft = { ...data };
+      if (Array.isArray(data.photos)) {
+        draft.photos = data.photos.map(p => {
+          if (p && p.url && typeof p.url === 'string' && p.url.startsWith('data:image')) {
+            return { ...p, url: '' };
+          }
+          return p;
+        });
+      }
+      const json = JSON.stringify(draft);
       if (uid) {
         localStorage.setItem(`thendral_active_report_id_${uid}`, this.currentReportId);
         localStorage.setItem(`thendral_report_draft_${uid}`, json);
@@ -967,29 +977,7 @@ class DashboardApp {
       localStorage.setItem('thendral_active_report_id', this.currentReportId);
       localStorage.setItem('thendral_report_draft', json);
     } catch (quotaErr) {
-      // If full data with many heavy base64 images exceeds localStorage 5MB domain quota,
-      // store a lightweight draft in localStorage (stripping heavy base64 payloads).
-      // The full high-res report and unlimited photos are ALWAYS safely persisted in IndexedDB (ReportDB & PhotoDB).
-      try {
-        const lightweight = JSON.parse(JSON.stringify(data));
-        if (Array.isArray(lightweight.photos)) {
-          lightweight.photos = lightweight.photos.map(p => {
-            if (p && p.url && typeof p.url === 'string' && p.url.startsWith('data:image')) {
-              return { ...p, url: '' };
-            }
-            return p;
-          });
-        }
-        const lightweightJson = JSON.stringify(lightweight);
-        if (uid) {
-          localStorage.setItem(`thendral_active_report_id_${uid}`, this.currentReportId);
-          localStorage.setItem(`thendral_report_draft_${uid}`, lightweightJson);
-        }
-        localStorage.setItem('thendral_active_report_id', this.currentReportId);
-        localStorage.setItem('thendral_report_draft', lightweightJson);
-      } catch (innerErr) {
-        console.warn('localStorage draft cache quota full; primary persistence active in IndexedDB.');
-      }
+      console.warn('localStorage draft cache quota warning:', quotaErr);
     }
   }
 
@@ -1000,32 +988,35 @@ class DashboardApp {
     const gen = this.currentData.generalInfo || {};
     const uid = this.currentUser?.uid || this.currentData.createdByUid;
 
-    // A. Re-hydrate any empty URLs from PhotoDB before saving so we never overwrite good photo data
-    try {
-      const cachedPhotos = await PhotoDB.getAllPhotos();
-      if (Array.isArray(cachedPhotos) && cachedPhotos.length > 0 && Array.isArray(this.currentData.photos)) {
-        const photoMap = new Map();
-        cachedPhotos.forEach(p => {
-          if (p && p.url && p.url.trim().length > 0) {
-            if (p.id) photoMap.set(p.id, p.url);
-            if (p.photoId) photoMap.set(p.photoId, p.url);
-            if (p.slotId) photoMap.set(p.slotId, p.url);
-            if (p.inspectionItemId) photoMap.set(p.inspectionItemId, p.url);
-          }
-        });
-        this.currentData.photos.forEach(p => {
-          if (!p.url || p.url.trim().length === 0) {
-            const cachedUrl = photoMap.get(p.photoId) || photoMap.get(p.id) || photoMap.get(p.slotId) || photoMap.get(p.inspectionItemId);
-            if (cachedUrl) p.url = cachedUrl;
-          }
-        });
+    // A. Re-hydrate any empty URLs from PhotoDB if necessary
+    const hasEmptyPhotoUrls = Array.isArray(this.currentData.photos) && this.currentData.photos.some(p => !p.url || p.url.trim().length === 0);
+    if (hasEmptyPhotoUrls) {
+      try {
+        const cachedPhotos = await PhotoDB.getAllPhotos();
+        if (Array.isArray(cachedPhotos) && cachedPhotos.length > 0) {
+          const photoMap = new Map();
+          cachedPhotos.forEach(p => {
+            if (p && p.url && p.url.trim().length > 0) {
+              if (p.id) photoMap.set(p.id, p.url);
+              if (p.photoId) photoMap.set(p.photoId, p.url);
+              if (p.slotId) photoMap.set(p.slotId, p.url);
+              if (p.inspectionItemId) photoMap.set(p.inspectionItemId, p.url);
+            }
+          });
+          this.currentData.photos.forEach(p => {
+            if (!p.url || p.url.trim().length === 0) {
+              const cachedUrl = photoMap.get(p.photoId) || photoMap.get(p.id) || photoMap.get(p.slotId) || photoMap.get(p.inspectionItemId);
+              if (cachedUrl) p.url = cachedUrl;
+            }
+          });
+        }
+      } catch (rehydrateErr) {
+        console.warn('Photo re-hydration notice in syncActiveReportToDB:', rehydrateErr);
       }
-    } catch (rehydrateErr) {
-      console.warn('Photo re-hydration notice in syncActiveReportToDB:', rehydrateErr);
     }
 
-    // B. Explicitly persist all attached photos in this.currentData.photos to PhotoDB
-    if (Array.isArray(this.currentData.photos) && this.currentData.photos.length > 0) {
+    // B. Persist attached photos to PhotoDB only when dirty
+    if (this._photosDirty && Array.isArray(this.currentData.photos) && this.currentData.photos.length > 0) {
       try {
         for (const p of this.currentData.photos) {
           if (p && p.url && typeof p.url === 'string' && p.url.trim().length > 0) {
@@ -1041,6 +1032,7 @@ class DashboardApp {
             }
           }
         }
+        this._photosDirty = false;
       } catch (photoSaveErr) {
         console.warn('PhotoDB bulk save notice in syncActiveReportToDB:', photoSaveErr);
       }
@@ -2303,9 +2295,16 @@ class DashboardApp {
     tempContainer.innerHTML = ReportTemplate.renderFullReport(data);
     this.showToast(`📄 Generating PDF for ${data.meta.reportDocNo || 'Report'}...`);
 
-    setTimeout(() => {
+    setTimeout(async () => {
       const filename = `${(data.meta && data.meta.reportDocNo) || 'TWT-10826'}_${(data.meta && data.meta.edition) || 'A'}.pdf`;
-      PDFExporter.downloadPDF('temp-pdf-export-container', filename);
+      try {
+        await PDFExporter.downloadPDF('temp-pdf-export-container', filename);
+      } finally {
+        if (tempContainer && tempContainer.parentNode) {
+          tempContainer.innerHTML = '';
+          tempContainer.parentNode.removeChild(tempContainer);
+        }
+      }
     }, 200);
   }
 
@@ -3280,6 +3279,7 @@ class DashboardApp {
 
   async clearRowPhoto(itemId) {
     if (this.currentData.photos) {
+      this._photosDirty = true;
       PhotoManager.removePhotoByItemId(this.currentData, itemId);
       await PhotoDB.deletePhoto(itemId);
       this.renderBearingsTable();
@@ -3287,7 +3287,7 @@ class DashboardApp {
       this.renderAuxiliaryTables();
       this.renderSectionPhotos();
       this.renderPhotoGrid();
-      this.debouncedSaveAndRender();
+      this.debouncedSaveAndRender(false);
       this.updateSectionIndicators();
       this.showToast('Photo evidence removed.');
     }
@@ -3302,6 +3302,13 @@ class DashboardApp {
     const img = document.getElementById('single-photo-preview-img');
     if (img) img.src = url;
     modal.classList.add('active');
+  }
+
+  closeSinglePhotoPreviewModal() {
+    const modal = document.getElementById('single-photo-preview-modal');
+    if (modal) modal.classList.remove('active');
+    const img = document.getElementById('single-photo-preview-img');
+    if (img) img.src = '';
   }
 
   // ==========================================
@@ -3406,6 +3413,16 @@ class DashboardApp {
     const modal = document.getElementById('add-photo-modal');
     if (modal) modal.classList.remove('active');
     this.activePhotoTarget = null;
+
+    // MEMORY CLEANUP: Clear any pending base64 buffers and inputs
+    this.modalPhotoBase64 = null;
+    this.modalPhotoBase64List = null;
+    const fileInput = document.getElementById('modal-photo-file-input');
+    if (fileInput) fileInput.value = '';
+    const previewImg = document.getElementById('modal-photo-preview-img');
+    if (previewImg) previewImg.src = '';
+    const previewWrap = document.getElementById('modal-photo-preview-wrap');
+    if (previewWrap) previewWrap.style.display = 'none';
   }
 
   onModalPhotoCategoryChange(category, selectSlotId = null) {
@@ -3526,12 +3543,13 @@ class DashboardApp {
       }
 
       this.closeAddPhotoModal();
+      this._photosDirty = true;
       this.renderBearingsTable();
       this.renderGearsTable();
       this.renderAuxiliaryTables();
       this.renderSectionPhotos();
       this.renderPhotoGrid();
-      this.debouncedSaveAndRender();
+      this.debouncedSaveAndRender(false);
       this.updateSectionIndicators();
       this.showToast(`✓ Attached ${b64List.length} photo(s) to ${this.activePhotoTarget.label}`);
       return;
@@ -3602,11 +3620,12 @@ class DashboardApp {
     }
 
     this.closeAddPhotoModal();
+    this._photosDirty = true;
     this.renderBearingsTable();
     this.renderGearsTable();
     this.renderAuxiliaryTables();
     this.renderPhotoGrid();
-    this.debouncedSaveAndRender();
+    this.debouncedSaveAndRender(false);
     this.updateSectionIndicators();
     this.showToast(`✓ Attached ${b64List.length} photo(s) to ${label}`);
   }
@@ -3733,7 +3752,7 @@ class DashboardApp {
       const photo = this.currentData.photos.find(p => p && (p.inspectionItemId === itemId || p.slotId === itemId || p.photoId === itemId));
       if (photo) {
         photo.caption = newCaption;
-        this.debouncedSaveAndRender();
+        this.debouncedSaveAndRender(false);
       }
     }
   }
@@ -3921,6 +3940,9 @@ class DashboardApp {
   // AUTOSAVE, SYNC & GLOBAL EVENT LISTENERS
   // ==========================================
   attachGlobalListeners() {
+    if (this._globalListenersAttached) return;
+    this._globalListenersAttached = true;
+
     // 1. Delegated real-time event listeners on document for all [data-path] inputs
     document.addEventListener('input', (e) => {
       const target = e.target;
@@ -3928,7 +3950,7 @@ class DashboardApp {
       const path = target.getAttribute('data-path');
       if (path && this.currentData) {
         this.setObjectPath(this.currentData, path, target.value);
-        this.debouncedSaveAndRender();
+        this.debouncedSaveAndRender(false);
       }
     });
 
@@ -3938,19 +3960,8 @@ class DashboardApp {
       const path = target.getAttribute('data-path');
       if (path && this.currentData) {
         this.setObjectPath(this.currentData, path, target.value);
-        this.debouncedSaveAndRender();
+        this.debouncedSaveAndRender(false);
       }
-    });
-
-    // 2. Direct bindings for all [data-path] inputs
-    const inputs = document.querySelectorAll('[data-path]');
-    inputs.forEach(input => {
-      input.addEventListener('input', (e) => {
-        const path = e.target.getAttribute('data-path');
-        const val = e.target.value;
-        this.setObjectPath(this.currentData, path, val);
-        this.debouncedSaveAndRender();
-      });
     });
 
     // 3. Close dropdowns on outside click
@@ -3973,6 +3984,7 @@ class DashboardApp {
         this.closeSaveModal();
         this.closeCreateUserModal();
         this.closeAuthModal();
+        this.closeSinglePhotoPreviewModal();
       }
     });
   }
@@ -4264,18 +4276,22 @@ class DashboardApp {
     this.showToast(`Cleared ${type === 'engineer' ? 'Lead Engineer' : 'Reviewer'} signature`);
   }
 
-  debouncedSaveAndRender() {
+  debouncedSaveAndRender(shouldRenderPreview = true) {
     this.setSaveStatus('saving');
     clearTimeout(this.saveTimeout);
-    // Inner callback is async so setSaveStatus('saved') and renderPreview() only
-    // fire AFTER syncActiveReportToDB() fully completes (including the Firestore write),
-    // preventing a false 'Saved' indicator in the header autosave pill.
+    // 600ms debounce prevents CPU and memory exhaustion while typing
     this.saveTimeout = setTimeout(async () => {
       this.saveDraftToLocalStorage(this.currentData, this.currentUser?.uid);
       await this.syncActiveReportToDB();
       this.setSaveStatus('saved');
-      this.renderPreview();
-    }, 150);
+      
+      // CRITICAL MEMORY OPTIMIZATION: Only render preview if explicitly requested AND modal is active
+      const modal = document.getElementById('report-modal');
+      const isModalVisible = modal && modal.classList.contains('active');
+      if (shouldRenderPreview && isModalVisible) {
+        this.renderPreview();
+      }
+    }, 600);
   }
 
   setSaveStatus(status) {
@@ -4547,9 +4563,9 @@ class DashboardApp {
       btn.classList.remove('btn-editing-active', 'btn-success');
       btn.classList.add('btn-outline');
     }
-    this.renderPreview();
     const modal = document.getElementById('report-modal');
     if (modal) modal.classList.add('active');
+    this.renderPreview(true);
   }
 
   closeReportModal() {
@@ -4558,16 +4574,28 @@ class DashboardApp {
     }
     const modal = document.getElementById('report-modal');
     if (modal) modal.classList.remove('active');
+    
+    // Immediate memory release: clear preview container DOM
+    const container = document.getElementById('report-preview-container');
+    if (container) {
+      container.innerHTML = '';
+      container._previewEditBound = false;
+    }
   }
 
-  renderPreview() {
+  renderPreview(force = false) {
+    const modal = document.getElementById('report-modal');
+    const isModalVisible = modal && modal.classList.contains('active');
+    if (!isModalVisible && !force) {
+      return;
+    }
+
     const container = document.getElementById('report-preview-container');
     if (!container) return;
     try {
       container.innerHTML = ReportTemplate.renderFullReport(this.currentData);
       if (this.isEditPreviewMode) {
         container.classList.add('edit-preview-active');
-        container._previewEditBound = false;
         this.initPreviewInlineEditing();
       } else {
         container.classList.remove('edit-preview-active');
@@ -4785,15 +4813,16 @@ class DashboardApp {
     const file = inputEl.files[0];
     try {
       this.setPreviewSaveStatus('saving');
-      const base64Url = await PhotoManager.processImageFile(file, 1200, 900, 0.86);
+      const base64Url = await PhotoManager.processImageFile(file, 1000, 750, 0.80);
       const timestamp = new Date().toLocaleString('en-GB');
 
       const updatedPhoto = PhotoManager.replacePhotoById(this.currentData, this.activePreviewReplacePhotoId, base64Url, timestamp);
       if (updatedPhoto) {
+        this._photosDirty = true;
         await PhotoDB.savePhoto(updatedPhoto);
       }
 
-      this.renderPreview();
+      this.renderPreview(true);
       this.renderPhotoGrid();
       this.renderBearingsTable();
       this.renderGearsTable();
@@ -4807,6 +4836,7 @@ class DashboardApp {
       this.showToast('Error processing replacement image.');
     }
     inputEl.value = '';
+    this.activePreviewReplacePhotoId = null;
   }
 
   setPreviewSaveStatus(status) {

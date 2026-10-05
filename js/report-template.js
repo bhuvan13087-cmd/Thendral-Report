@@ -230,7 +230,7 @@ class ReportTemplate {
   static renderHeader(data, title = 'SERVICE REPORT', subtitle = 'GEARBOX INSPECTION') {
     const meta = (data && data.meta) || {};
     const turb = (data && data.turbine) || {};
-    const logoSrc = window.THENDRAL_LOGO_HORIZONTAL || 'assets/logo_horizontal.png';
+    const logoSrc = 'assets/logo_horizontal.png';
 
     const docNo = this.safeVal(meta.reportDocNo, '—');
     const edition = this.safeVal(meta.edition, 'A');
@@ -242,7 +242,7 @@ class ReportTemplate {
     return `
       <div class="report-page-header">
         <div class="header-logo-box">
-          <img src="${logoSrc}" class="report-brand-logo-img" alt="THENDRAL WIND SERVICES">
+          <img src="${logoSrc}" class="report-brand-logo-img" alt="THENDRAL WIND SERVICES" onerror="if(window.THENDRAL_LOGO_HORIZONTAL) this.src=window.THENDRAL_LOGO_HORIZONTAL;">
         </div>
         <div class="header-center-title">
           <div class="header-company-name">THENDRAL WIND SERVICES</div>
