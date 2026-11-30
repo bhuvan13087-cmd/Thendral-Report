@@ -365,9 +365,10 @@ class DashboardApp {
       }
 
       if (btnAuth) {
+        const avatarChar = (displayName || 'U').trim().charAt(0).toUpperCase();
         btnAuth.className = 'btn btn-outline btn-header-auth-user';
         btnAuth.innerHTML = `
-          <span>👤</span>
+          <span class="user-hdr-av">${avatarChar}</span>
           <span>${displayName}</span>
           <span class="auth-user-badge-role">${roleLabel}</span>
         `;
@@ -1407,6 +1408,15 @@ class DashboardApp {
       }
     }
 
+    const pipsWrap = document.getElementById('footbar-pips');
+    if (pipsWrap) {
+      const pipNodes = pipsWrap.querySelectorAll('i');
+      const activeCount = (this.currentSection === 'step-history' || this.currentSection === 'step-users') ? 3 : Math.max(1, Math.min(3, currentIndex + 1));
+      pipNodes.forEach((pip, idx) => {
+        pip.classList.toggle('on', idx < activeCount);
+      });
+    }
+
     if (prevBtn) {
       prevBtn.style.visibility = currentIndex === 0 ? 'hidden' : 'visible';
     }
@@ -1732,13 +1742,15 @@ class DashboardApp {
     if (filtered.length === 0) {
       container.innerHTML = `
         <div class="history-empty-state">
-          <div style="font-size: 2.5rem; margin-bottom: 8px;">🗂</div>
-          <div style="font-weight: 700; font-size: 1.1rem; color: var(--text-dark); margin-bottom: 4px;">No Reports Found</div>
-          <div style="color: var(--text-muted); font-size: 0.85rem; max-width: 420px; margin: 0 auto 16px;">
+          <div class="empty-state-ico">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+          </div>
+          <div class="empty-state-title">No Reports Found</div>
+          <div class="empty-state-desc">
             ${query ? 'No saved reports match your search query.' : 'There are no saved service reports in history. Create and save a report to permanently store it in Cloud Firestore.'}
           </div>
           <button type="button" class="btn btn-primary" onclick="app.createNewCleanReport()">
-            <span>+</span> Create New Service Report
+            <span>+ Create New Service Report</span>
           </button>
         </div>
       `;
@@ -1755,51 +1767,52 @@ class DashboardApp {
       const canDelete = isAdmin || !uid || !ownerUid || ownerUid === uid;
 
       return `
-        <div class="history-report-card ${isActive ? 'is-active-card' : ''}">
+        <div class="history-report-card ${isReleased ? 'is-released-card' : 'is-draft-card'} ${isActive ? 'is-active-card' : ''}">
           <div class="history-card-header">
             <div class="history-card-title-group">
-              ${displayRepName ? `<span class="history-report-name" style="font-weight:700;color:#0f172a;font-size:0.95rem;margin-right:4px;">${this._escapeHtml(displayRepName)}</span>` : ''}
+              ${displayRepName ? `<span class="history-report-name">${this._escapeHtml(displayRepName)}</span>` : ''}
               <span class="history-doc-badge">${r.documentNumber || r.docNo || 'TWT-10826'}</span>
               <span class="history-edition-badge">Edition ${r.edition || 'A'}</span>
               <span class="report-lifecycle-badge ${isReleased ? 'badge-released' : 'badge-in-progress'}">
                 ${r.status || 'In Progress'}
               </span>
-              ${isCloudActive ? '<span class="badge" style="background:#f0fdf4;color:#15803d;border:1px solid #bbf7d0;font-size:7.2pt;padding:2px 6px;border-radius:3px;font-weight:700;">☁️ Cloud</span>' : '<span class="badge" style="background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;font-size:7.2pt;padding:2px 6px;border-radius:3px;font-weight:700;">📱 Local</span>'}
+              ${isCloudActive ? '<span class="history-storage-pill history-storage-cloud">☁ Cloud</span>' : '<span class="history-storage-pill history-storage-local">Local</span>'}
               ${isActive ? '<span class="history-active-pill">● ACTIVE IN EDITOR</span>' : ''}
             </div>
-            <div class="history-expiry-badge" style="background:#f0fdf4;color:#166534;border-color:#bbf7d0;" title="Permanent Firestore Record (explicit delete only)">
-              <span>🛡️</span> Permanent Record
+            <div class="history-expiry-badge" title="Permanent Firestore Record (explicit delete only)">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              <span>Permanent Record</span>
             </div>
           </div>
 
           <div class="history-card-body">
             <div class="history-data-grid">
               <div class="history-data-item">
-                <span class="history-data-label">Turbine Asset:</span>
+                <span class="history-data-label">Turbine Asset</span>
                 <span class="history-data-val font-bold">${r.turbineNumber || r.turbineId || 'N/A'} ${r.turbineType ? `(${r.turbineType})` : ''}</span>
               </div>
               <div class="history-data-item">
-                <span class="history-data-label">Customer / Client:</span>
+                <span class="history-data-label">Customer / Client</span>
                 <span class="history-data-val">${r.customerName || r.customer || 'Vestas Wind Technology'}</span>
               </div>
               <div class="history-data-item">
-                <span class="history-data-label">Site / Location:</span>
+                <span class="history-data-label">Site / Location</span>
                 <span class="history-data-val">${r.siteName || 'Bhuj Wind Farm'}</span>
               </div>
               <div class="history-data-item">
-                <span class="history-data-label">Service Date:</span>
+                <span class="history-data-label">Service Date</span>
                 <span class="history-data-val font-mono">${r.reportDate || 'N/A'}</span>
               </div>
               <div class="history-data-item">
-                <span class="history-data-label">Gearbox / Serial:</span>
+                <span class="history-data-label">Gearbox / Serial</span>
                 <span class="history-data-val font-mono">${r.gearboxSerialNumber || r.padNumber || 'N/A'}</span>
               </div>
               <div class="history-data-item">
-                <span class="history-data-label">Created By:</span>
+                <span class="history-data-label">Created By</span>
                 <span class="history-data-val">${this._escapeHtml(r.createdByName || r.auditMetadata?.createdByName || r.createdByUid || 'Engineer')}</span>
               </div>
               <div class="history-data-item">
-                <span class="history-data-label">Last Modified:</span>
+                <span class="history-data-label">Last Modified</span>
                 <span class="history-data-val text-muted">${new Date(r.updatedAt || r.createdAt || Date.now()).toLocaleString()}</span>
               </div>
             </div>
@@ -1808,26 +1821,31 @@ class DashboardApp {
           <div class="history-card-footer">
             <div class="history-actions-left">
               ${isActive ? `
-                <button type="button" class="btn btn-success btn-sm" onclick="app.switchSection('step-report-details')">
-                  ✏️ Return to Editor
+                <button type="button" class="btn btn-primary btn-sm" onclick="app.switchSection('step-report-details')">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+                  <span>Return to Editor</span>
                 </button>
               ` : `
                 <button type="button" class="btn btn-primary btn-sm" onclick="app.openHistoryReport('${r.id}')" title="Open and edit this report">
-                  ✏️ Edit
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+                  <span>Edit</span>
                 </button>
               `}
               <button type="button" class="btn btn-outline btn-sm" onclick="app.downloadHistoryPDF('${r.id}')" title="Download Official PDF for this report">
-                📄 Generate PDF
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                <span>Generate PDF</span>
               </button>
               <button type="button" class="btn btn-outline btn-sm" onclick="app.duplicateHistoryReport('${r.id}')" title="Duplicate as new service report">
-                📋 Duplicate
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <span>Duplicate</span>
               </button>
             </div>
 
             <div class="history-actions-right">
               ${canDelete ? `
                 <button type="button" class="btn btn-outline btn-sm btn-text-danger" onclick="app.requestDeleteReport('${r.id}')" title="Permanently delete report from Firestore">
-                  🗑️ Delete
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+                  <span>Delete</span>
                 </button>
               ` : ''}
             </div>
