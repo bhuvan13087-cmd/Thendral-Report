@@ -81,6 +81,43 @@ class ThendralImageStore {
     }
   }
 
+  async getPhotosForReport(reportId, wantedIds = null) {
+    const wantedSet = Array.isArray(wantedIds) && wantedIds.length > 0 ? new Set(wantedIds) : null;
+    try {
+      const db = await this.openDB();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction([this.storeName], 'readonly');
+        const store = tx.objectStore(this.storeName);
+        if (typeof store.openCursor !== 'function') {
+          const req = store.getAll();
+          req.onsuccess = () => resolve(req.result || []);
+          req.onerror = (e) => reject(e.target.error);
+          return;
+        }
+        const results = [];
+        const req = store.openCursor();
+        req.onsuccess = (e) => {
+          const cursor = e.target.result;
+          if (!cursor) {
+            resolve(results);
+            return;
+          }
+          const val = cursor.value;
+          if (val && (
+            (reportId && val.reportId === reportId) ||
+            (wantedSet && ((val.photoId && wantedSet.has(val.photoId)) || (val.id && wantedSet.has(val.id))))
+          )) {
+            results.push(val);
+          }
+          cursor.continue();
+        };
+        req.onerror = (e) => reject(e.target.error);
+      });
+    } catch (err) {
+      return [];
+    }
+  }
+
   async getPhotoById(photoId) {
     if (!photoId) return null;
     try {

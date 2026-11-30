@@ -6,36 +6,90 @@
 
 const PDFExporter = {
   // Triggers browser print-to-pdf dialog with optimized page styling
-  printToPDF() {
-    // Force final state synchronization before printing
-    if (typeof window !== 'undefined' && window.app && typeof window.app.syncFormToCurrentData === 'function') {
-      window.app.syncFormToCurrentData();
-      window.app.renderPreview();
+  async printToPDF() {
+    if (typeof window !== 'undefined' && window.app) {
+      try {
+        if (typeof window.app.syncFormToCurrentData === 'function') {
+          window.app.syncFormToCurrentData();
+        }
+        if (typeof window.app.hydrateReportPhotosFromDB === 'function') {
+          const uid = window.app.currentData?.createdByUid || window.app.currentUser?.uid || '';
+          await window.app.hydrateReportPhotosFromDB(window.app.currentData, window.app.currentReportId, uid);
+        }
+        if (typeof window.app.renderPreview === 'function') {
+          window.app.renderPreview(true);
+        }
+      } catch (e) {
+        console.warn('Form sync notice before printing:', e);
+      }
+      const previewEl = typeof document !== 'undefined' ? document.getElementById('report-preview-container') : null;
+      if (previewEl) {
+        await this.waitForImages(previewEl);
+      }
     }
-    // Ensure all images and SVGs are loaded prior to printing
     window.print();
   },
 
-  // Wait for all images and web fonts inside container to resolve
-  async waitForImages(container) {
-    if (!container) return;
+  // Wait for all images, decoded bitmaps, and web fonts inside container to resolve
+  async waitForImages(container, timeoutMs = 12000) {
+    if (!container) return { total: 0, loaded: 0, failed: 0 };
     const images = Array.from(container.querySelectorAll('img'));
-    const promises = images.map(img => {
-      if (img.complete && img.naturalHeight !== 0) return Promise.resolve();
-      return new Promise((resolve) => {
-        img.onload = () => resolve();
-        img.onerror = () => resolve();
-        setTimeout(resolve, 8000); // 8s safety timeout per image for large batches
-      });
-    });
-    if (typeof document !== 'undefined' && document.fonts && document.fonts.ready) {
-      promises.push(document.fonts.ready);
+    let loaded = 0;
+    let failed = 0;
+
+    const waitSingleImage = async (img) => {
+      if (!img || !img.getAttribute('src')) {
+        failed++;
+        return;
+      }
+      if (!img.complete) {
+        await new Promise((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            img.removeEventListener('load', finish);
+            img.removeEventListener('error', finish);
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(finish, timeoutMs);
+          img.addEventListener('load', finish, { once: true });
+          img.addEventListener('error', finish, { once: true });
+        });
+      }
+      if (img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        if (typeof img.decode === 'function') {
+          try {
+            await Promise.race([
+              img.decode(),
+              new Promise((resolve) => setTimeout(resolve, 4000))
+            ]);
+          } catch (decodeErr) {}
+        }
+        loaded++;
+      } else {
+        failed++;
+      }
+    };
+
+    const BATCH_SIZE = 10;
+    for (let i = 0; i < images.length; i += BATCH_SIZE) {
+      await Promise.all(images.slice(i, i + BATCH_SIZE).map(waitSingleImage));
     }
-    await Promise.all(promises);
+
+    if (typeof document !== 'undefined' && document.fonts && document.fonts.ready) {
+      try {
+        await Promise.race([document.fonts.ready, new Promise((resolve) => setTimeout(resolve, 3000))]);
+      } catch (e) {}
+    }
+
+    return { total: images.length, loaded, failed };
   },
 
   // Generates standalone PDF download using html2pdf if available or initiates print
   async downloadPDF(elementId = 'report-preview-container', filename = null) {
+    let missingLocalPhotos = 0;
     // Force final state synchronization and IndexedDB photo hydration before generating PDF
     if (typeof window !== 'undefined' && window.app) {
       try {
@@ -44,7 +98,8 @@ const PDFExporter = {
         }
         if (elementId === 'report-preview-container' && typeof window.app.hydrateReportPhotosFromDB === 'function') {
           const uid = window.app.currentData?.createdByUid || window.app.currentUser?.uid || '';
-          await window.app.hydrateReportPhotosFromDB(window.app.currentData, window.app.currentReportId, uid);
+          const hyd = await window.app.hydrateReportPhotosFromDB(window.app.currentData, window.app.currentReportId, uid);
+          missingLocalPhotos = hyd?.missing || 0;
         }
         if (elementId === 'report-preview-container' && typeof window.app.renderPreview === 'function') {
           window.app.renderPreview(true);
@@ -52,6 +107,10 @@ const PDFExporter = {
       } catch (e) {
         console.warn('Form sync notice before PDF export:', e);
       }
+    }
+
+    if (missingLocalPhotos > 0 && typeof window !== 'undefined' && window.app && typeof window.app.showToast === 'function') {
+      window.app.showToast(`⚠️ ${missingLocalPhotos} photo(s) are missing local image data from the original browser/device.`);
     }
 
     if (!filename) {
@@ -65,9 +124,12 @@ const PDFExporter = {
       return;
     }
 
-    // Save current transform/zoom state
+    // Save current transform/zoom & modal scroll state
     const originalTransform = reportElement.style.transform;
     reportElement.style.transform = 'none';
+    const modalBody = reportElement.closest('.pdf-modal-body');
+    const originalModalScrollTop = modalBody ? modalBody.scrollTop : 0;
+    if (modalBody) modalBody.scrollTop = 0;
 
     // Show loading indicator
     const btn = document.getElementById('btn-download-pdf');
@@ -78,8 +140,11 @@ const PDFExporter = {
     }
 
     try {
-      // Ensure all images and fonts are completely loaded before capturing canvas
-      await this.waitForImages(reportElement);
+      // Ensure all images and fonts are completely loaded & decoded before capturing canvas
+      const preflightImages = await this.waitForImages(reportElement);
+      if (preflightImages.failed > 0) {
+        console.warn(`[PDF_IMAGE_WARN] ${preflightImages.failed} of ${preflightImages.total} rendered image(s) failed to load cleanly.`);
+      }
 
       reportElement.classList.add('pdf-export-mode');
 
@@ -95,67 +160,85 @@ const PDFExporter = {
         }
 
         // Standard A4 dimensions: 210mm x 297mm (794px x 1123px at 96 DPI)
-        // Scale 1.8 provides crisp 200+ DPI vector/text quality while reducing canvas RAM by 40%
-        const opt = {
+        // Scale 1.8 provides crisp 200+ DPI vector/text quality while isolating each page's DOM clone
+        const buildPageOpt = (targetPage) => ({
           margin: 0,
           filename: filename,
           image: { type: 'jpeg', quality: 0.92 },
-          html2canvas: { 
-            scale: 1.8, 
-            useCORS: true, 
+          html2canvas: {
+            scale: 1.8,
+            useCORS: true,
             allowTaint: false,
-            letterRendering: true, 
-            scrollY: 0, 
-            scrollX: 0, 
+            letterRendering: true,
+            imageTimeout: 20000,
+            scrollY: 0,
+            scrollX: 0,
             x: 0,
             y: 0,
             logging: false,
             width: 794,
             height: 1123,
             windowWidth: 794,
-            windowHeight: 1123
+            windowHeight: 1123,
+            ignoreElements: (el) => {
+              if (!el || el === document.documentElement || el === document.body) return false;
+              if (el.classList && (el.classList.contains('preview-photo-controls') || el.classList.contains('preview-photo-btn') || el.classList.contains('app-modal-header'))) return true;
+              const overlay = typeof document !== 'undefined' ? document.querySelector('.html2pdf__overlay') : null;
+              if (overlay) {
+                if (el.id === 'workspace-layout' || el.id === 'login-landing-screen' || el.id === 'report-modal' || el.id === 'temp-pdf-export-container' || el.id === 'app-toast') return true;
+                if (el.classList && el.classList.contains('app-modal')) return true;
+              }
+              return false;
+            }
           },
           jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait', compress: true }
-        };
+        });
 
         // STEP 1: Process Page 1 and initialize master PDF instance
         if (btn) {
           btn.innerHTML = `<span class="spinner-icon"></span> Processing Page 1 of ${pages.length}...`;
         }
+        await this.waitForImages(pages[0]);
         await new Promise(resolve => setTimeout(resolve, 40));
 
-        const initWorker = window.html2pdf().set(opt);
+        const initWorker = window.html2pdf().set(buildPageOpt(pages[0]));
         await initWorker.from(pages[0]).toCanvas();
         const firstCanvas = await initWorker.get('canvas');
-        
+        if (!firstCanvas || firstCanvas.width === 0 || firstCanvas.height === 0) {
+          throw new Error('Failed to render first PDF page canvas.');
+        }
+
         await initWorker.toPdf();
         const pdf = await initWorker.get('pdf');
 
-        // Reset to exactly 1 page
+        // Reset to exactly 1 page (toPdf() already rendered Page 1 from firstCanvas)
         while (pdf.internal.getNumberOfPages() > 1) {
           pdf.deletePage(pdf.internal.getNumberOfPages());
         }
         pdf.setPage(1);
 
-        // Render Page 1 image
-        const imgData0 = firstCanvas.toDataURL('image/jpeg', 0.92);
-        pdf.addImage(imgData0, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
-
         // CRITICAL MEMORY DEALLOCATION: Immediately destroy first canvas backing store
         firstCanvas.width = 0;
         firstCanvas.height = 0;
 
-        // STEP 2: Process subsequent pages ONE BY ONE (Streaming to prevent memory exhaustion)
+        // STEP 2: Process subsequent pages ONE BY ONE (Streaming + isolated DOM clone per page)
         for (let i = 1; i < pages.length; i++) {
           if (btn) {
             btn.innerHTML = `<span class="spinner-icon"></span> Processing Page ${i + 1} of ${pages.length}...`;
           }
-          // Micro-pause allows browser Garbage Collector to reclaim heap before next canvas
+          // Ensure this page's images are decoded right before capture & yield for GC
+          const pageImgCheck = await this.waitForImages(pages[i]);
+          if (pageImgCheck.failed > 0) {
+            throw new Error(`Failed to decode image(s) on PDF Page ${i + 1}.`);
+          }
           await new Promise(resolve => setTimeout(resolve, 50));
 
-          const pageWorker = window.html2pdf().set(opt);
+          const pageWorker = window.html2pdf().set(buildPageOpt(pages[i]));
           await pageWorker.from(pages[i]).toCanvas();
           const pageCanvas = await pageWorker.get('canvas');
+          if (!pageCanvas || pageCanvas.width === 0 || pageCanvas.height === 0) {
+            throw new Error(`Failed to render PDF canvas on Page ${i + 1}.`);
+          }
 
           pdf.addPage('a4', 'portrait');
           const pageImgData = pageCanvas.toDataURL('image/jpeg', 0.92);
@@ -181,16 +264,20 @@ const PDFExporter = {
       }
     } catch (err) {
       console.error('PDF export error:', err);
+      if (typeof window !== 'undefined' && window.app && typeof window.app.showToast === 'function') {
+        window.app.showToast(`⚠️ PDF export issue (${err.message || 'canvas error'}) — opening browser print fallback.`);
+      }
       // Fallback
       window.print();
     } finally {
-      // Remove export mode class and restore transform/zoom state
+      // Remove export mode class and restore transform/zoom & scroll state
       reportElement.classList.remove('pdf-export-mode');
       reportElement.style.transform = originalTransform;
+      if (modalBody) modalBody.scrollTop = originalModalScrollTop;
 
-      // Clean up any lingering html2pdf overlay elements from document.body
+      // Clean up any lingering html2pdf overlay/container elements from document.body
       if (typeof document !== 'undefined') {
-        document.querySelectorAll('.html2pdf__overlay').forEach(el => {
+        document.querySelectorAll('.html2pdf__overlay, .html2pdf__container').forEach(el => {
           try { el.remove(); } catch (e) {}
         });
       }

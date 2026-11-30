@@ -729,7 +729,7 @@ class DashboardApp {
           // Re-hydrate any stripped photo URLs from local ReportDB if available (strictly matching reportId & UID)
           try {
             const localRecord = await ReportDB.getReportById(loadedId);
-            const localData = (localRecord && localRecord.createdByUid === uid) ? (localRecord.reportData || localRecord.data) : null;
+            const localData = (localRecord && (!localRecord.createdByUid || localRecord.createdByUid === uid)) ? (localRecord.reportData || localRecord.data) : null;
             if (localData && Array.isArray(localData.photos) && Array.isArray(loadedData.photos)) {
               const localUrlMap = new Map();
               localData.photos.forEach(p => {
@@ -943,19 +943,33 @@ class DashboardApp {
     if (!data || !Array.isArray(data.photos) || data.photos.length === 0) return { hydrated: 0, missing: 0 };
     const targetReportId = reportId || data.meta?.reportId || '';
     const targetUid = uid ?? (this.currentUser?.uid || data.createdByUid || '');
-    const needsHydration = data.photos.some(p => p && (!p.url || p.url.trim().length === 0));
+    const sessionUid = this.currentUser?.uid || '';
+    const missingEntries = data.photos.filter(p => p && (!p.url || p.url.trim().length === 0));
+    const needsHydration = missingEntries.length > 0;
 
     if (needsHydration) {
+      const isOwnedPhotoRecord = (p) => {
+        if (!p) return false;
+        if (!targetUid) return !p.createdByUid;
+        if (p.createdByUid === targetUid) return true;
+        const isSameReport = !!(targetReportId && p.reportId === targetReportId);
+        if (isSameReport && sessionUid && p.createdByUid === sessionUid) return true;
+        if (isSameReport && !p.createdByUid && (!data.createdByUid || data.createdByUid === targetUid)) return true;
+        return false;
+      };
+
       try {
-        const localPhotos = await PhotoDB.getAllPhotos();
+        const wantedIds = missingEntries.flatMap(p => [p.photoId, p.id].filter(Boolean));
+        const localPhotos = (typeof PhotoDB.getPhotosForReport === 'function')
+          ? await PhotoDB.getPhotosForReport(targetReportId, wantedIds)
+          : await PhotoDB.getAllPhotos();
         if (Array.isArray(localPhotos) && localPhotos.length > 0) {
           const byIdMap = new Map();
           const byReportSlotMap = new Map();
           localPhotos.forEach(p => {
             const hasUrl = p && typeof p.url === 'string' && p.url.trim().length > 0;
-            // Strict cross-user isolation: authenticated sessions never read other users' or untagged local blobs
-            const ownerMatches = targetUid ? (p.createdByUid === targetUid) : (!p.createdByUid);
-            if (hasUrl && ownerMatches) {
+            // Strict cross-user isolation: never read other users' local blobs across accounts
+            if (hasUrl && isOwnedPhotoRecord(p)) {
               if (p.id) byIdMap.set(p.id, p);
               if (p.photoId) byIdMap.set(p.photoId, p);
               if (targetReportId && p.reportId === targetReportId) {
@@ -976,6 +990,37 @@ class DashboardApp {
               }
             }
           });
+        }
+
+        // Fallback: recover any missing photo URL still retained inside local ReportDB for this exact report/owner
+        const stillMissing = data.photos.some(p => p && (!p.url || p.url.trim().length === 0));
+        if (stillMissing && targetReportId && typeof ReportDB !== 'undefined' && typeof ReportDB.getReportById === 'function') {
+          const localRec = await ReportDB.getReportById(targetReportId);
+          const recUid = localRec?.createdByUid || '';
+          const recAllowed = localRec && (
+            !targetUid
+              ? !recUid
+              : (recUid === targetUid || (sessionUid && recUid === sessionUid) || (!recUid && (!data.createdByUid || data.createdByUid === targetUid)))
+          );
+          const localRecData = recAllowed ? (localRec.reportData || localRec.data) : null;
+          if (localRecData && Array.isArray(localRecData.photos)) {
+            const localById = new Map();
+            localRecData.photos.forEach(lp => {
+              if (lp && typeof lp.url === 'string' && lp.url.trim().length > 0) {
+                if (lp.id) localById.set(lp.id, lp.url);
+                if (lp.photoId) localById.set(lp.photoId, lp.url);
+              }
+            });
+            data.photos.forEach(p => {
+              if (p && (!p.url || p.url.trim().length === 0)) {
+                const recoveredUrl = localById.get(p.photoId) || localById.get(p.id);
+                if (recoveredUrl) {
+                  p.url = recoveredUrl;
+                  p.storageMode = 'local-temp';
+                }
+              }
+            });
+          }
         }
       } catch (e) {
         console.warn('Local PhotoDB hydration notice:', e);
@@ -2519,27 +2564,32 @@ class DashboardApp {
 
     // Re-hydrate any locally stored photo URLs from PhotoDB before rendering PDF
     const exportOwnerUid = record.createdByUid || record.auditMetadata?.createdByUid || data.createdByUid || this.currentUser?.uid || '';
-    await this.hydrateReportPhotosFromDB(data, reportId, exportOwnerUid);
+    const { missing: missingLocalPhotos } = await this.hydrateReportPhotosFromDB(data, reportId, exportOwnerUid);
+    if (missingLocalPhotos > 0) {
+      this.showToast(`⚠️ ${missingLocalPhotos} photo(s) from ${data.meta?.reportDocNo || 'this report'} are missing local image data.`);
+    }
 
-    // If this is currently loaded report, download directly
+    // If this is currently loaded report, render fresh preview state before downloading
     if (reportId === this.currentReportId) {
       this.syncFormToCurrentData();
-      const filename = `${data.meta.reportDocNo || 'TWT-10826'}_${data.meta.edition || 'A'}.pdf`;
-      PDFExporter.downloadPDF('report-preview-container', filename);
-      this.showToast(`📄 Generating PDF for ${data.meta.reportDocNo}...`);
+      await this.hydrateReportPhotosFromDB(this.currentData, reportId, exportOwnerUid);
+      this.renderPreview(true);
+      const filename = `${(this.currentData.meta && this.currentData.meta.reportDocNo) || 'TWT-10826'}_${(this.currentData.meta && this.currentData.meta.edition) || 'A'}.pdf`;
+      this.showToast(`📄 Generating PDF for ${(this.currentData.meta && this.currentData.meta.reportDocNo) || 'Report'}...`);
+      await PDFExporter.downloadPDF('report-preview-container', filename);
       return;
     }
 
-    // Render into temporary container for export
+    // Render into temporary offscreen container for export (full opacity so html2canvas never inherits 0)
     let tempContainer = document.getElementById('temp-pdf-export-container');
     if (!tempContainer) {
       tempContainer = document.createElement('div');
       tempContainer.id = 'temp-pdf-export-container';
       tempContainer.style.position = 'fixed';
-      tempContainer.style.left = '0';
+      tempContainer.style.left = '-10000px';
       tempContainer.style.top = '0';
       tempContainer.style.width = '210mm';
-      tempContainer.style.opacity = '0';
+      tempContainer.style.opacity = '1';
       tempContainer.style.pointerEvents = 'none';
       tempContainer.style.zIndex = '-9999';
       document.body.appendChild(tempContainer);
@@ -3802,7 +3852,7 @@ class DashboardApp {
     if (attachBtn) attachBtn.disabled = true;
 
     try {
-      const uid = this.currentUser?.uid || this.currentData?.createdByUid || '';
+      const uid = this.currentData?.createdByUid || this.currentUser?.uid || '';
       const captionVal = (document.getElementById('modal-photo-caption')?.value || '').trim();
       const timestamp = CameraManager.getFormattedTimestamp ? CameraManager.getFormattedTimestamp() : new Date().toLocaleString('en-GB');
 
@@ -3810,6 +3860,7 @@ class DashboardApp {
         // Row-Level Photo Target (Bearings, Gears, etc.)
         const isTargetEdit = !this.activePhotoTarget.isNew && this.activePhotoTarget.targetPhotoId;
         const targetLabel = this.activePhotoTarget.label;
+        let allSavedLocally = true;
 
         for (let i = 0; i < b64List.length; i++) {
           const photoMeta = {
@@ -3828,11 +3879,12 @@ class DashboardApp {
           };
 
           const attached = PhotoManager.attachPhotoToItem(this.currentData, photoMeta, true);
-          await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
+          const savedOk = await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
+          if (!savedOk) allSavedLocally = false;
         }
 
         this.closeAddPhotoModal();
-        this._photosDirty = true;
+        this._photosDirty = !allSavedLocally;
         this.renderBearingsTable();
         this.renderGearsTable();
         this.renderAuxiliaryTables();
@@ -3840,7 +3892,11 @@ class DashboardApp {
         this.renderPhotoGrid();
         this.debouncedSaveAndRender(false);
         this.updateSectionIndicators();
-        this.showToast(`✓ Attached ${b64List.length} photo(s) to ${targetLabel}`);
+        if (allSavedLocally) {
+          this.showToast(`✓ Attached ${b64List.length} photo(s) to ${targetLabel}`);
+        } else {
+          this.showToast(`⚠️ Attached ${b64List.length} photo(s), but browser local storage failed for one or more images.`);
+        }
         return;
       }
 
@@ -3870,6 +3926,7 @@ class DashboardApp {
         caption = captionVal || (slot ? slot.defaultCaption : 'Inspection Photo');
       }
 
+      let allGeneralSavedLocally = true;
       for (let i = 0; i < b64List.length; i++) {
         const newRecord = {
           photoId: PhotoManager.generateUniquePhotoId(),
@@ -3886,11 +3943,12 @@ class DashboardApp {
         };
 
         const attached = PhotoManager.attachPhotoToItem(this.currentData, newRecord, true);
-        await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
+        const savedOk = await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
+        if (!savedOk) allGeneralSavedLocally = false;
       }
 
       this.closeAddPhotoModal();
-      this._photosDirty = true;
+      this._photosDirty = !allGeneralSavedLocally;
       this.renderBearingsTable();
       this.renderGearsTable();
       this.renderAuxiliaryTables();
@@ -3898,7 +3956,11 @@ class DashboardApp {
       this.renderPhotoGrid();
       this.debouncedSaveAndRender(false);
       this.updateSectionIndicators();
-      this.showToast(`✓ Attached ${b64List.length} photo(s) to ${label}`);
+      if (allGeneralSavedLocally) {
+        this.showToast(`✓ Attached ${b64List.length} photo(s) to ${label}`);
+      } else {
+        this.showToast(`⚠️ Attached ${b64List.length} photo(s), but browser local storage failed for one or more images.`);
+      }
     } finally {
       this._isAttachingModalPhoto = false;
       if (attachBtn) attachBtn.disabled = false;
@@ -3916,9 +3978,11 @@ class DashboardApp {
     this.showToast(`⏳ Processing ${files.length} photo(s)...`);
 
     try {
-      const uid = this.currentUser?.uid || this.currentData?.createdByUid || '';
+      const uid = this.currentData?.createdByUid || this.currentUser?.uid || '';
       const timestamp = CameraManager.getFormattedTimestamp ? CameraManager.getFormattedTimestamp() : new Date().toLocaleString('en-GB');
       const addedPhotos = [];
+      let allSavedLocally = true;
+      let failedProcessCount = 0;
 
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
@@ -3939,18 +4003,20 @@ class DashboardApp {
           };
 
           const attached = PhotoManager.attachPhotoToItem(this.currentData, photoMeta, true);
-          await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
+          const savedOk = await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
+          if (!savedOk) allSavedLocally = false;
           addedPhotos.push(attached);
 
           if (i % 3 === 2) {
             await new Promise(resolve => setTimeout(resolve, 0));
           }
         } catch (err) {
+          failedProcessCount++;
           console.error('Error processing batch image file:', file.name, err);
         }
       }
 
-      this._photosDirty = true;
+      this._photosDirty = !allSavedLocally;
 
       this.renderBearingsTable();
       this.renderGearsTable();
@@ -3959,7 +4025,11 @@ class DashboardApp {
       this.renderPhotoGrid();
       this.debouncedSaveAndRender(false);
       this.updateSectionIndicators();
-      this.showToast(`✓ Added ${addedPhotos.length} photo(s) locally`);
+      if (failedProcessCount > 0 || !allSavedLocally) {
+        this.showToast(`⚠️ Added ${addedPhotos.length} photo(s); ${failedProcessCount > 0 ? `${failedProcessCount} failed to process` : 'local storage failed for one or more images'}.`);
+      } else {
+        this.showToast(`✓ Added ${addedPhotos.length} photo(s) locally`);
+      }
     } finally {
       this._isBatchUploading = false;
     }
@@ -3970,7 +4040,7 @@ class DashboardApp {
     const snap = CameraManager.capturePhoto();
     if (!snap || !snap.url) return;
 
-    const uid = this.currentUser?.uid || this.currentData?.createdByUid || '';
+    const uid = this.currentData?.createdByUid || this.currentUser?.uid || '';
     const timestamp = snap.timestamp || (CameraManager.getFormattedTimestamp ? CameraManager.getFormattedTimestamp() : new Date().toLocaleString('en-GB'));
     const photoMeta = {
       reportId: this.currentReportId,
@@ -3986,8 +4056,8 @@ class DashboardApp {
     };
 
     const attached = PhotoManager.attachPhotoToItem(this.currentData, photoMeta, true);
-    await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
-    this._photosDirty = true;
+    const savedOk = await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
+    this._photosDirty = !savedOk;
 
     this.renderBearingsTable();
     this.renderGearsTable();
@@ -5024,13 +5094,13 @@ class DashboardApp {
 
     this.closeReleaseModal();
     this.renderWorkspace();
+    const releaseUid = this.currentData?.createdByUid || this.currentUser?.uid || '';
+    await this.hydrateReportPhotosFromDB(this.currentData, this.currentReportId, releaseUid);
     this.renderPreview(true);
     this.showToast('✓ Metadata authorized. Generating high-resolution PDF...');
 
-    setTimeout(() => {
-      const filename = `${this.currentData.meta.reportDocNo || 'TWT-10826'}_${this.currentData.meta.edition || 'A'}.pdf`;
-      PDFExporter.downloadPDF('report-preview-container', filename);
-    }, 200);
+    const filename = `${this.currentData.meta.reportDocNo || 'TWT-10826'}_${this.currentData.meta.edition || 'A'}.pdf`;
+    await PDFExporter.downloadPDF('report-preview-container', filename);
   }
 
   // Live PDF Preview Modal
@@ -5047,8 +5117,11 @@ class DashboardApp {
     const modal = document.getElementById('report-modal');
     if (modal) modal.classList.add('active');
     const uid = this.currentData?.createdByUid || this.currentUser?.uid || '';
-    await this.hydrateReportPhotosFromDB(this.currentData, this.currentReportId, uid);
+    const { missing: missingLocalPhotos } = await this.hydrateReportPhotosFromDB(this.currentData, this.currentReportId, uid);
     this.renderPreview(true);
+    if (missingLocalPhotos > 0) {
+      this.showToast(`⚠️ ${missingLocalPhotos} photo(s) from this report are missing local image data from the original browser/device.`);
+    }
   }
 
   closeReportModal() {
@@ -5300,9 +5373,9 @@ class DashboardApp {
 
       const updatedPhoto = PhotoManager.replacePhotoById(this.currentData, this.activePreviewReplacePhotoId, base64Url, timestamp);
       if (updatedPhoto) {
-        this._photosDirty = true;
-        const uid = this.currentUser?.uid || this.currentData?.createdByUid || '';
-        await this._savePhotoToLocalDB(updatedPhoto, this.currentReportId, uid);
+        const uid = this.currentData?.createdByUid || this.currentUser?.uid || '';
+        const savedOk = await this._savePhotoToLocalDB(updatedPhoto, this.currentReportId, uid);
+        this._photosDirty = !savedOk;
       }
 
       this.renderPreview(true);
