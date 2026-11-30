@@ -45,6 +45,7 @@ class ThendralImageStore {
         store.put(photoObj);
         tx.oncomplete = () => resolve(true);
         tx.onerror = (e) => reject(e.target.error);
+        tx.onabort = (e) => reject((e && e.target && e.target.error) || new Error('PhotoDB save aborted'));
       });
     } catch (err) {
       console.warn('IndexedDB save failed, fallback to memory:', err);
@@ -91,6 +92,7 @@ class ThendralImageStore {
         store.delete(photoId);
         tx.oncomplete = () => resolve(true);
         tx.onerror = (e) => reject(e.target.error);
+        tx.onabort = (e) => reject((e && e.target && e.target.error) || new Error('PhotoDB delete aborted'));
       });
     } catch (err) {
       console.warn('IndexedDB delete error:', err);
@@ -106,6 +108,7 @@ class ThendralImageStore {
         store.clear();
         tx.oncomplete = () => resolve(true);
         tx.onerror = (e) => reject(e.target.error);
+        tx.onabort = (e) => reject((e && e.target && e.target.error) || new Error('PhotoDB clear aborted'));
       });
     } catch (err) {
       console.warn('IndexedDB clear error:', err);
@@ -380,6 +383,7 @@ const PhotoManager = {
     const photo = report.photos.find(p => p && (p.photoId === photoId || p.id === photoId || p.slotId === photoId || p.inspectionItemId === photoId));
     if (photo) {
       photo.url = newUrl;
+      photo.cloudUrl = '';
       photo.id = photo.id || photo.photoId || photoId;
       photo.photoId = photo.photoId || photo.id || photoId;
       if (newTimestamp) photo.timestamp = newTimestamp;

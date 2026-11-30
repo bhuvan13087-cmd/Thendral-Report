@@ -32,8 +32,22 @@ class FirebaseService {
     this.authResolvedPromise = new Promise((resolve) => {
       this._resolveAuth = resolve;
     });
+    this._activePhotoUploads = new Map();
+    this._bgUploadTimers = new Map();
 
     this.init();
+  }
+
+  _withTimeout(promise, ms, label = 'Operation') {
+    let timerId = null;
+    const timeoutPromise = new Promise((_, reject) => {
+      timerId = setTimeout(() => {
+        reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`));
+      }, ms);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => {
+      if (timerId) clearTimeout(timerId);
+    });
   }
 
   init() {
@@ -48,6 +62,18 @@ class FirebaseService {
         this.auth = firebase.auth();
         this.db = firebase.firestore();
         this.storage = firebase.storage();
+
+        // Prevent Firebase Storage from hanging for the default 10-minute retry window
+        try {
+          if (this.storage) {
+            if (typeof this.storage.setMaxUploadRetryTime === 'function') {
+              this.storage.setMaxUploadRetryTime(8000);
+            }
+            if (typeof this.storage.setMaxOperationRetryTime === 'function') {
+              this.storage.setMaxOperationRetryTime(8000);
+            }
+          }
+        } catch (storageCfgErr) {}
 
         // Enforce persistent browser session (IndexedDB / LocalStorage)
         try {
@@ -561,10 +587,10 @@ class FirebaseService {
     const docRef = this.db.collection('reports').doc(reportId);
     let existingDoc = null;
     try {
-      const snap = await docRef.get();
-      if (snap.exists) existingDoc = snap.data();
+      const snap = await this._withTimeout(docRef.get(), 4000, 'Firestore metadata read');
+      if (snap && snap.exists) existingDoc = snap.data();
     } catch (e) {
-      // Offline/read error fallback
+      // Offline/read timeout fallback
     }
 
     // Preserve original creator & creation timestamp if updating existing report
@@ -579,37 +605,25 @@ class FirebaseService {
     // Clean sanitized reportData to prevent Firestore rejecting undefined values
     const sanitizedData = JSON.parse(JSON.stringify(rawData));
 
-    // Upload any remaining Base64 photos to Firebase Cloud Storage in parallel batches to keep Firestore document under 1MB limit
-    if (this.storage && this.currentUser && Array.isArray(sanitizedData.photos)) {
-      const base64Photos = sanitizedData.photos.filter(p => p && p.url && typeof p.url === 'string' && p.url.startsWith('data:image'));
-      const CHUNK_SIZE = 4;
-      for (let i = 0; i < base64Photos.length; i += CHUNK_SIZE) {
-        const chunk = base64Photos.slice(i, i + CHUNK_SIZE);
-        await Promise.all(chunk.map(async (photo) => {
-          try {
-            const photoId = photo.photoId || photo.id || `p_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-            photo.photoId = photoId;
-            const downloadUrl = await this.uploadPhotoToStorage(reportId, photoId, photo.url);
-            if (downloadUrl && downloadUrl.startsWith('http')) {
-              photo.url = downloadUrl;
-              // Synchronize live in-memory report state
-              if (window.app && window.app.currentData && Array.isArray(window.app.currentData.photos)) {
-                const livePhoto = window.app.currentData.photos.find(p => p && (p.photoId === photoId || p.id === photoId));
-                if (livePhoto) livePhoto.url = downloadUrl;
-              }
-              // Update local PhotoDB cache with cloud URL
-              if (window.PhotoDB && typeof window.PhotoDB.savePhoto === 'function') {
-                window.PhotoDB.savePhoto({ id: photoId, ...photo, url: downloadUrl }).catch(() => {});
-              }
-            }
-          } catch (uploadErr) {
-            console.warn('Background Cloud Storage upload during report save notice:', uploadErr);
-          }
-        }));
+    // Use already-uploaded Cloud Storage URLs in the Firestore payload and queue any remaining
+    // Base64 photos in the background so saving text/report data NEVER hangs on Storage uploads.
+    if (Array.isArray(sanitizedData.photos)) {
+      let hasPendingBase64 = false;
+      sanitizedData.photos.forEach((photo) => {
+        if (!photo) return;
+        if (photo.cloudUrl && typeof photo.cloudUrl === 'string' && photo.cloudUrl.startsWith('http')) {
+          photo.url = photo.cloudUrl;
+        } else if (photo.url && typeof photo.url === 'string' && photo.url.startsWith('data:image')) {
+          hasPendingBase64 = true;
+        }
+      });
+
+      if (hasPendingBase64 && this.storage && this.currentUser && Array.isArray(rawData.photos)) {
+        this.queueBackgroundPhotoUploads(reportId, rawData.photos);
       }
     }
 
-    // Upload any signatures to Cloud Storage if in Base64
+    // Upload any signatures to Cloud Storage if in Base64 (bounded with short timeout)
     if (this.storage && this.currentUser && sanitizedData.signatures) {
       if (sanitizedData.signatures.engineerSigUrl && sanitizedData.signatures.engineerSigUrl.startsWith('data:image')) {
         try {
@@ -711,12 +725,16 @@ class FirebaseService {
     };
 
     // Safety check: ensure Firestore 1MB document limit is never exceeded
+    // Threshold 650KB JSON leaves safe headroom for UTF-8 encoding and Firestore field overhead.
     try {
       const docJson = JSON.stringify(reportDoc);
-      if (docJson.length > 850000) {
-        // Strip heavy base64 strings from Firestore document (they are stored in Cloud Storage or local IndexedDB)
+      if (docJson.length > 650000) {
+        // Strip heavy base64 strings from Firestore document (stored in Cloud Storage & local IndexedDB)
         if (Array.isArray(reportDoc.photos)) {
           reportDoc.photos = reportDoc.photos.map(p => {
+            if (p && p.cloudUrl && p.cloudUrl.startsWith('http')) {
+              return { ...p, url: p.cloudUrl };
+            }
             if (p && p.url && p.url.startsWith('data:image')) {
               return { ...p, url: '' };
             }
@@ -726,10 +744,24 @@ class FirebaseService {
         if (reportDoc.reportData && Array.isArray(reportDoc.reportData.photos)) {
           reportDoc.reportData.photos = reportDoc.photos;
         }
+        // If still over threshold due to base64 signatures, strip inline signature data URIs from Firestore copy
+        if (JSON.stringify(reportDoc).length > 750000) {
+          if (reportDoc.signatures) {
+            if (reportDoc.signatures.engineerSigUrl && reportDoc.signatures.engineerSigUrl.startsWith('data:image')) {
+              reportDoc.signatures.engineerSigUrl = '';
+            }
+            if (reportDoc.signatures.reviewerSigUrl && reportDoc.signatures.reviewerSigUrl.startsWith('data:image')) {
+              reportDoc.signatures.reviewerSigUrl = '';
+            }
+          }
+          if (reportDoc.reportData && reportDoc.reportData.signatures) {
+            reportDoc.reportData.signatures = reportDoc.signatures;
+          }
+        }
       }
     } catch (e) {}
 
-    await docRef.set(reportDoc, { merge: true });
+    await this._withTimeout(docRef.set(reportDoc, { merge: true }), 15000, 'Firestore report save');
     return reportId;
   }
 
@@ -915,6 +947,74 @@ class FirebaseService {
   // ==========================================
   // FIREBASE CLOUD STORAGE (PHOTOS & SIGNATURES)
   // ==========================================
+  queueBackgroundPhotoUploads(reportId, photos) {
+    if (!this.storage || !this.currentUser || !this.isOnline || !reportId || !Array.isArray(photos)) return;
+
+    const existingTimer = this._bgUploadTimers.get(reportId);
+    if (existingTimer) clearTimeout(existingTimer);
+
+    const timer = setTimeout(async () => {
+      this._bgUploadTimers.delete(reportId);
+      const pending = (photos || []).filter(p =>
+        p && p.url && typeof p.url === 'string' && p.url.startsWith('data:image') && !(p.cloudUrl && p.cloudUrl.startsWith('http'))
+      );
+      if (pending.length === 0) return;
+
+      let uploadedAny = false;
+      const CHUNK_SIZE = 3;
+      for (let i = 0; i < pending.length; i += CHUNK_SIZE) {
+        const chunk = pending.slice(i, i + CHUNK_SIZE);
+        await Promise.all(chunk.map(async (photo) => {
+          const photoId = photo.photoId || photo.id || `p_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+          photo.photoId = photoId;
+          const downloadUrl = await this.uploadPhotoToStorage(reportId, photoId, photo.url);
+          if (downloadUrl && downloadUrl.startsWith('http')) {
+            uploadedAny = true;
+            photo.cloudUrl = downloadUrl;
+            if (window.app && window.app.currentData && Array.isArray(window.app.currentData.photos)) {
+              const livePhoto = window.app.currentData.photos.find(p => p && (p.photoId === photoId || p.id === photoId));
+              if (livePhoto) livePhoto.cloudUrl = downloadUrl;
+            }
+            if (window.PhotoDB && typeof window.PhotoDB.savePhoto === 'function') {
+              window.PhotoDB.savePhoto({ id: photoId, ...photo, cloudUrl: downloadUrl }).catch(() => {});
+            }
+          }
+        }));
+      }
+
+      // If any background uploads succeeded, sync the lightweight cloud URLs back to Firestore
+      if (uploadedAny && this.db && this.currentUser) {
+        try {
+          const livePhotos = (window.app && window.app.currentReportId === reportId && window.app.currentData && Array.isArray(window.app.currentData.photos))
+            ? window.app.currentData.photos
+            : photos;
+          const cloudPhotos = livePhotos.map(p => {
+            if (!p) return p;
+            const copy = { ...p };
+            if (copy.cloudUrl && copy.cloudUrl.startsWith('http')) {
+              copy.url = copy.cloudUrl;
+            } else if (copy.url && copy.url.startsWith('data:image')) {
+              copy.url = '';
+            }
+            return copy;
+          });
+          await this._withTimeout(
+            this.db.collection('reports').doc(reportId).set({
+              photos: cloudPhotos,
+              reportData: { photos: cloudPhotos }
+            }, { merge: true }),
+            12000,
+            'Firestore background photo URL sync'
+          );
+        } catch (syncErr) {
+          console.warn('Background Firestore photo URL patch notice:', syncErr);
+        }
+      }
+    }, 350);
+
+    this._bgUploadTimers.set(reportId, timer);
+  }
+
   async uploadPhotoToStorage(reportId, photoId, base64DataUrl, onProgress = null) {
     if (!this.storage || !base64DataUrl || !base64DataUrl.startsWith('data:image')) {
       if (typeof onProgress === 'function') onProgress(100);
@@ -925,50 +1025,69 @@ class FirebaseService {
       return base64DataUrl; // Fallback to local data URL if unauthenticated
     }
 
-    try {
-      const cleanReportId = reportId || 'rep_draft';
-      const cleanPhotoId = photoId || `p_${Date.now()}`;
-      const path = `reports/${cleanReportId}/photos/${cleanPhotoId}.jpg`;
-      const storageRef = this.storage.ref(path);
+    const cleanReportId = reportId || 'rep_draft';
+    const cleanPhotoId = photoId || `p_${Date.now()}`;
+    const dedupKey = `${cleanReportId}::${cleanPhotoId}`;
 
-      // Convert Base64 data URL to Blob
-      const byteString = atob(base64DataUrl.split(',')[1]);
-      const mimeString = base64DataUrl.split(',')[0].split(':')[1].split(';')[0];
-      const ab = new ArrayBuffer(byteString.length);
-      const ia = new Uint8Array(ab);
-      for (let i = 0; i < byteString.length; i++) {
-        ia[i] = byteString.charCodeAt(i);
-      }
-      const blob = new Blob([ab], { type: mimeString });
+    // Deduplicate concurrent uploads of the exact same photo
+    if (this._activePhotoUploads.has(dedupKey)) {
+      return this._activePhotoUploads.get(dedupKey);
+    }
 
-      const uploadTask = storageRef.put(blob, {
-        contentType: mimeString,
-        customMetadata: {
-          reportId: cleanReportId,
-          photoId: cleanPhotoId,
-          uploadedBy: this.currentUser.uid,
-          uploadedAt: new Date().toISOString()
+    const uploadPromise = (async () => {
+      let uploadTask = null;
+      try {
+        const path = `reports/${cleanReportId}/photos/${cleanPhotoId}.jpg`;
+        const storageRef = this.storage.ref(path);
+
+        // Convert Base64 data URL to Blob
+        const byteString = atob(base64DataUrl.split(',')[1]);
+        const mimeString = base64DataUrl.split(',')[0].split(':')[1].split(';')[0];
+        const ab = new ArrayBuffer(byteString.length);
+        const ia = new Uint8Array(ab);
+        for (let i = 0; i < byteString.length; i++) {
+          ia[i] = byteString.charCodeAt(i);
         }
-      });
+        const blob = new Blob([ab], { type: mimeString });
 
-      if (typeof onProgress === 'function') {
-        uploadTask.on('state_changed', (snapshot) => {
-          if (snapshot.totalBytes > 0) {
-            const progress = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
-            onProgress(progress);
+        uploadTask = storageRef.put(blob, {
+          contentType: mimeString,
+          customMetadata: {
+            reportId: cleanReportId,
+            photoId: cleanPhotoId,
+            uploadedBy: this.currentUser.uid,
+            uploadedAt: new Date().toISOString()
           }
         });
-      }
 
-      await uploadTask;
-      const downloadURL = await uploadTask.snapshot.ref.getDownloadURL();
-      if (typeof onProgress === 'function') onProgress(100);
-      return downloadURL;
-    } catch (err) {
-      console.warn('Storage upload warning, fallback to Base64 data URL:', err);
-      if (typeof onProgress === 'function') onProgress(100);
-      return base64DataUrl;
-    }
+        if (typeof onProgress === 'function') {
+          uploadTask.on('state_changed', (snapshot) => {
+            if (snapshot.totalBytes > 0) {
+              const progress = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
+              onProgress(progress);
+            }
+          });
+        }
+
+        // Enforce a 12s timeout so unreachable/CORS-blocked Storage never hangs Save
+        await this._withTimeout(uploadTask, 12000, 'Photo storage upload');
+        const downloadURL = await this._withTimeout(uploadTask.snapshot.ref.getDownloadURL(), 6000, 'Photo download URL');
+        if (typeof onProgress === 'function') onProgress(100);
+        return downloadURL;
+      } catch (err) {
+        if (uploadTask && typeof uploadTask.cancel === 'function') {
+          try { uploadTask.cancel(); } catch (e) {}
+        }
+        console.warn('Storage upload warning, fallback to Base64 data URL:', err);
+        if (typeof onProgress === 'function') onProgress(100);
+        return base64DataUrl;
+      } finally {
+        this._activePhotoUploads.delete(dedupKey);
+      }
+    })();
+
+    this._activePhotoUploads.set(dedupKey, uploadPromise);
+    return uploadPromise;
   }
 
   async uploadSignatureToStorage(reportId, sigType, base64DataUrl) {
@@ -979,6 +1098,7 @@ class FirebaseService {
       return base64DataUrl;
     }
 
+    let uploadTask = null;
     try {
       const cleanReportId = reportId || 'rep_draft';
       const path = `reports/${cleanReportId}/signatures/${sigType}_${Date.now()}.png`;
@@ -993,7 +1113,7 @@ class FirebaseService {
       }
       const blob = new Blob([ab], { type: mimeString });
 
-      const uploadTask = await storageRef.put(blob, {
+      uploadTask = storageRef.put(blob, {
         contentType: mimeString,
         customMetadata: {
           reportId: cleanReportId,
@@ -1003,9 +1123,13 @@ class FirebaseService {
         }
       });
 
-      const downloadURL = await uploadTask.ref.getDownloadURL();
+      const snap = await this._withTimeout(uploadTask, 10000, 'Signature storage upload');
+      const downloadURL = await this._withTimeout(snap.ref.getDownloadURL(), 5000, 'Signature download URL');
       return downloadURL;
     } catch (err) {
+      if (uploadTask && typeof uploadTask.cancel === 'function') {
+        try { uploadTask.cancel(); } catch (e) {}
+      }
       console.warn('Signature storage upload warning:', err);
       return base64DataUrl;
     }

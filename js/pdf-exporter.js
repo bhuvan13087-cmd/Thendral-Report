@@ -25,7 +25,7 @@ const PDFExporter = {
       return new Promise((resolve) => {
         img.onload = () => resolve();
         img.onerror = () => resolve();
-        setTimeout(resolve, 2000); // 2s safety timeout per image
+        setTimeout(resolve, 8000); // 8s safety timeout per image for large batches
       });
     });
     if (typeof document !== 'undefined' && document.fonts && document.fonts.ready) {
@@ -40,7 +40,9 @@ const PDFExporter = {
     if (typeof window !== 'undefined' && window.app && typeof window.app.syncFormToCurrentData === 'function') {
       try {
         window.app.syncFormToCurrentData();
-        window.app.renderPreview();
+        if (elementId === 'report-preview-container') {
+          window.app.renderPreview(true);
+        }
       } catch (e) {
         console.warn('Form sync notice before PDF export:', e);
       }
@@ -95,7 +97,7 @@ const PDFExporter = {
           html2canvas: { 
             scale: 1.8, 
             useCORS: true, 
-            allowTaint: true,
+            allowTaint: false,
             letterRendering: true, 
             scrollY: 0, 
             scrollX: 0, 
@@ -239,7 +241,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('beforeprint', () => {
     if (window.app && typeof window.app.syncFormToCurrentData === 'function') {
       window.app.syncFormToCurrentData();
-      window.app.renderPreview();
+      window.app.renderPreview(true);
     }
   });
   window.PDFExporter = PDFExporter;

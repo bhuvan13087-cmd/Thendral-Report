@@ -98,9 +98,11 @@ class ThendralReportStore {
         store.put(normalized);
         tx.oncomplete = () => resolve(normalized.id);
         tx.onerror = (e) => reject(e.target.error);
+        tx.onabort = (e) => reject((e && e.target && e.target.error) || new Error('ReportDB save aborted'));
       });
     } catch (err) {
       console.warn('Report DB save error:', err);
+      throw err;
     }
   }
 
@@ -152,6 +154,7 @@ class ThendralReportStore {
         store.delete(id);
         tx.oncomplete = () => resolve(true);
         tx.onerror = (e) => reject(e.target.error);
+        tx.onabort = (e) => reject((e && e.target && e.target.error) || new Error('ReportDB delete aborted'));
       });
     } catch (err) {
       console.warn('Report DB delete error:', err);
@@ -836,11 +839,8 @@ class DashboardApp {
       }
     } catch (e) {}
 
-    // 6. Cache user-scoped keys
-    try {
-      localStorage.setItem(`thendral_active_report_id_${uid}`, this.currentReportId);
-      localStorage.setItem(`thendral_report_draft_${uid}`, JSON.stringify(this.currentData));
-    } catch (e) {}
+    // 6. Cache user-scoped lightweight keys (omitting heavy base64 payloads)
+    this.saveDraftToLocalStorage(this.currentData, uid);
 
     ThendralReportStore.sanitizeReportData(this.currentData);
     PhotoManager.populateSamplePhotos(this.currentData);
@@ -982,98 +982,131 @@ class DashboardApp {
   }
 
   async syncActiveReportToDB(status = null) {
-    if (!this.currentData) return;
-    const meta = this.currentData.meta || {};
-    const turb = this.currentData.turbine || {};
-    const gen = this.currentData.generalInfo || {};
-    const uid = this.currentUser?.uid || this.currentData.createdByUid;
+    if (!this.currentData) return { localSaved: false, cloudSynced: false };
 
-    // A. Re-hydrate any empty URLs from PhotoDB if necessary
-    const hasEmptyPhotoUrls = Array.isArray(this.currentData.photos) && this.currentData.photos.some(p => !p.url || p.url.trim().length === 0);
-    if (hasEmptyPhotoUrls) {
-      try {
-        const cachedPhotos = await PhotoDB.getAllPhotos();
-        if (Array.isArray(cachedPhotos) && cachedPhotos.length > 0) {
-          const photoMap = new Map();
-          cachedPhotos.forEach(p => {
-            if (p && p.url && p.url.trim().length > 0) {
-              if (p.id) photoMap.set(p.id, p.url);
-              if (p.photoId) photoMap.set(p.photoId, p.url);
-              if (p.slotId) photoMap.set(p.slotId, p.url);
-              if (p.inspectionItemId) photoMap.set(p.inspectionItemId, p.url);
-            }
-          });
-          this.currentData.photos.forEach(p => {
-            if (!p.url || p.url.trim().length === 0) {
-              const cachedUrl = photoMap.get(p.photoId) || photoMap.get(p.id) || photoMap.get(p.slotId) || photoMap.get(p.inspectionItemId);
-              if (cachedUrl) p.url = cachedUrl;
-            }
-          });
-        }
-      } catch (rehydrateErr) {
-        console.warn('Photo re-hydration notice in syncActiveReportToDB:', rehydrateErr);
-      }
+    // Serialize overlapping save calls so rapid autosaves / manual saves never race
+    if (this._activeSyncPromise) {
+      this._pendingSyncRequested = true;
+      if (status !== null) this._pendingSyncStatus = status;
+      return this._activeSyncPromise;
     }
 
-    // B. Persist attached photos to PhotoDB only when dirty
-    if (this._photosDirty && Array.isArray(this.currentData.photos) && this.currentData.photos.length > 0) {
-      try {
-        for (const p of this.currentData.photos) {
-          if (p && p.url && typeof p.url === 'string' && p.url.trim().length > 0) {
-            const pId = p.photoId || p.id || p.slotId || p.inspectionItemId;
-            if (pId) {
-              const photoRecord = {
-                ...p,
-                id: pId,
-                photoId: pId,
-                reportId: this.currentReportId || meta.reportId || 'TWS-REP'
-              };
-              await PhotoDB.savePhoto(photoRecord);
+    const runSync = async (syncStatus) => {
+      const meta = this.currentData.meta || {};
+      const turb = this.currentData.turbine || {};
+      const gen = this.currentData.generalInfo || {};
+      const uid = this.currentUser?.uid || this.currentData.createdByUid;
+
+      // A. Re-hydrate any empty URLs from PhotoDB if necessary
+      const hasEmptyPhotoUrls = Array.isArray(this.currentData.photos) && this.currentData.photos.some(p => !p.url || p.url.trim().length === 0);
+      if (hasEmptyPhotoUrls) {
+        try {
+          const cachedPhotos = await PhotoDB.getAllPhotos();
+          if (Array.isArray(cachedPhotos) && cachedPhotos.length > 0) {
+            const photoMap = new Map();
+            cachedPhotos.forEach(p => {
+              const bestUrl = (p && p.url && p.url.trim().length > 0) ? p.url : (p && p.cloudUrl ? p.cloudUrl : '');
+              if (bestUrl) {
+                if (p.id) photoMap.set(p.id, bestUrl);
+                if (p.photoId) photoMap.set(p.photoId, bestUrl);
+                if (p.slotId) photoMap.set(p.slotId, bestUrl);
+                if (p.inspectionItemId) photoMap.set(p.inspectionItemId, bestUrl);
+              }
+            });
+            this.currentData.photos.forEach(p => {
+              if (!p.url || p.url.trim().length === 0) {
+                const cachedUrl = photoMap.get(p.photoId) || photoMap.get(p.id) || photoMap.get(p.slotId) || photoMap.get(p.inspectionItemId);
+                if (cachedUrl) p.url = cachedUrl;
+              }
+            });
+          }
+        } catch (rehydrateErr) {
+          console.warn('Photo re-hydration notice in syncActiveReportToDB:', rehydrateErr);
+        }
+      }
+
+      // B. Persist attached photos to PhotoDB only when dirty
+      if (this._photosDirty && Array.isArray(this.currentData.photos) && this.currentData.photos.length > 0) {
+        try {
+          for (const p of this.currentData.photos) {
+            if (p && p.url && typeof p.url === 'string' && p.url.trim().length > 0) {
+              const pId = p.photoId || p.id || p.slotId || p.inspectionItemId;
+              if (pId) {
+                const photoRecord = {
+                  ...p,
+                  id: pId,
+                  photoId: pId,
+                  reportId: this.currentReportId || meta.reportId || 'TWS-REP'
+                };
+                await PhotoDB.savePhoto(photoRecord);
+              }
             }
           }
+          this._photosDirty = false;
+        } catch (photoSaveErr) {
+          console.warn('PhotoDB bulk save notice in syncActiveReportToDB:', photoSaveErr);
         }
-        this._photosDirty = false;
-      } catch (photoSaveErr) {
-        console.warn('PhotoDB bulk save notice in syncActiveReportToDB:', photoSaveErr);
       }
-    }
 
-    const record = {
-      id: this.currentReportId,
-      reportId: this.currentReportId,
-      documentNumber: meta.reportDocNo || 'TWT-10826',
-      reportIdNumber: meta.reportId || this.currentReportId,
-      edition: meta.edition || 'A',
-      turbineNumber: turb.turbineNumber || '',
-      turbineType: turb.turbineType || '',
-      gearboxSerialNumber: meta.customerSerialNo || turb.padNumber || '',
-      customerName: gen.customerName || '',
-      siteName: gen.siteName || '',
-      reportDate: meta.reportDate || '',
-      status: status || meta.status || 'Draft',
-      createdByUid: uid,
-      updatedByUid: uid,
-      updatedAt: new Date().toISOString(),
-      reportData: this.currentData
+      const record = {
+        id: this.currentReportId,
+        reportId: this.currentReportId,
+        documentNumber: meta.reportDocNo || 'TWT-10826',
+        reportIdNumber: meta.reportId || this.currentReportId,
+        edition: meta.edition || 'A',
+        turbineNumber: turb.turbineNumber || '',
+        turbineType: turb.turbineType || '',
+        gearboxSerialNumber: meta.customerSerialNo || turb.padNumber || '',
+        customerName: gen.customerName || '',
+        siteName: gen.siteName || '',
+        reportDate: meta.reportDate || '',
+        status: syncStatus || meta.status || 'Draft',
+        createdByUid: uid,
+        updatedByUid: uid,
+        updatedAt: new Date().toISOString(),
+        reportData: this.currentData
+      };
+
+      // 1. Always save to local IndexedDB fallback and user-scoped storage
+      await ReportDB.saveReport(record);
+      this.saveDraftToLocalStorage(this.currentData, uid);
+
+      let cloudSynced = false;
+      // 2. Cloud Firestore Sync (if user is authenticated)
+      if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
+        try {
+          this.updateCloudSyncBadge('syncing');
+          await window.firebaseService.saveReportToCloud(record);
+          this.updateCloudSyncBadge('synced');
+          cloudSynced = true;
+        } catch (err) {
+          console.warn('Cloud Firestore sync notice (saved to local IndexedDB):', err);
+          this.updateCloudSyncBadge('offline');
+        }
+      }
+
+      this.updateReportsCountBadge();
+      return { localSaved: true, cloudSynced };
     };
 
-    // 1. Always save to local IndexedDB fallback and user-scoped storage
-    await ReportDB.saveReport(record);
-    this.saveDraftToLocalStorage(this.currentData, uid);
-
-    // 2. Cloud Firestore Sync (if user is authenticated)
-    if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
-      try {
-        this.updateCloudSyncBadge('syncing');
-        await window.firebaseService.saveReportToCloud(record);
-        this.updateCloudSyncBadge('synced');
-      } catch (err) {
-        console.warn('Cloud Firestore sync notice (saved to local IndexedDB):', err);
-        this.updateCloudSyncBadge('offline');
+    this._activeSyncPromise = (async () => {
+      let result = await runSync(status);
+      while (this._pendingSyncRequested) {
+        const nextStatus = this._pendingSyncStatus ?? status;
+        this._pendingSyncRequested = false;
+        this._pendingSyncStatus = null;
+        result = await runSync(nextStatus);
       }
-    }
+      return result;
+    })();
 
-    this.updateReportsCountBadge();
+    try {
+      return await this._activeSyncPromise;
+    } finally {
+      this._activeSyncPromise = null;
+      this._pendingSyncRequested = false;
+      this._pendingSyncStatus = null;
+    }
   }
 
   saveCurrentReport(showConfirm = false) {
@@ -1116,13 +1149,17 @@ class DashboardApp {
     this.setSaveStatus('saving');
     this.syncFormToCurrentData();
     try {
-      await this.syncActiveReportToDB();
+      const result = await this.syncActiveReportToDB();
       this.setSaveStatus('saved');
       this.renderPreview();
       if (this.currentSection === 'step-history') {
         this.renderHistorySection();
       }
-      this.showToast('✓ Report successfully saved to Cloud Firestore & Local Storage.');
+      if (result && result.cloudSynced) {
+        this.showToast('✓ Report successfully saved to Cloud Firestore & Local Storage.');
+      } else {
+        this.showToast('✓ Report saved locally (Cloud sync pending/offline).');
+      }
     } catch (err) {
       console.error('[REPORT_SAVE_ERROR]', err);
       this.setSaveStatus('unsaved');
@@ -2268,6 +2305,31 @@ class DashboardApp {
     const data = record.reportData || record.data || record;
     PhotoManager.populateSamplePhotos(data);
 
+    // Re-hydrate any stripped photo URLs from PhotoDB before rendering PDF
+    if (Array.isArray(data.photos) && data.photos.some(p => p && (!p.url || p.url.trim().length === 0))) {
+      try {
+        const cachedPhotos = await PhotoDB.getAllPhotos();
+        if (Array.isArray(cachedPhotos) && cachedPhotos.length > 0) {
+          const photoMap = new Map();
+          cachedPhotos.forEach(p => {
+            const bestUrl = (p && p.url && p.url.trim().length > 0) ? p.url : (p && p.cloudUrl ? p.cloudUrl : '');
+            if (bestUrl) {
+              if (p.id) photoMap.set(p.id, bestUrl);
+              if (p.photoId) photoMap.set(p.photoId, bestUrl);
+              if (p.slotId) photoMap.set(p.slotId, bestUrl);
+              if (p.inspectionItemId) photoMap.set(p.inspectionItemId, bestUrl);
+            }
+          });
+          data.photos.forEach(p => {
+            if (p && (!p.url || p.url.trim().length === 0)) {
+              const restored = photoMap.get(p.photoId) || photoMap.get(p.id) || photoMap.get(p.slotId) || photoMap.get(p.inspectionItemId);
+              if (restored) p.url = restored;
+            }
+          });
+        }
+      } catch (e) {}
+    }
+
     // If this is currently loaded report, download directly
     if (reportId === this.currentReportId) {
       this.syncFormToCurrentData();
@@ -3383,6 +3445,7 @@ class DashboardApp {
   openAddPhotoModal(prefillSlotId = null) {
     this.activePhotoTarget = null;
     this.modalPhotoBase64 = null;
+    this.modalPhotoBase64List = [];
     const modal = document.getElementById('add-photo-modal');
     const fileInput = document.getElementById('modal-photo-file-input');
     const previewWrap = document.getElementById('modal-photo-preview-wrap');
@@ -3467,10 +3530,16 @@ class DashboardApp {
     if (files.length === 0) return;
 
     try {
+      if (files.length > 4) {
+        this.showToast(`⏳ Optimizing ${files.length} photos...`);
+      }
       this.modalPhotoBase64List = [];
-      for (const f of files) {
-        const b64 = await PhotoManager.processImageFile(f);
+      for (let i = 0; i < files.length; i++) {
+        const b64 = await PhotoManager.processImageFile(files[i]);
         this.modalPhotoBase64List.push(b64);
+        if (i % 3 === 2) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
       }
       this.modalPhotoBase64 = this.modalPhotoBase64List[0];
 
@@ -3480,7 +3549,7 @@ class DashboardApp {
       if (previewWrap) previewWrap.style.display = 'block';
 
       if (files.length > 1) {
-        this.showToast(`📸 ${files.length} photos selected`);
+        this.showToast(`📸 ${files.length} photos ready to attach`);
       }
     } catch (e) {
       alert('Failed to process image file(s).');
@@ -3501,6 +3570,7 @@ class DashboardApp {
     if (this.activePhotoTarget) {
       // Row-Level Photo Target (Bearings, Gears, etc.)
       const isTargetEdit = !this.activePhotoTarget.isNew && this.activePhotoTarget.targetPhotoId;
+      const addedPhotos = [];
 
       for (let i = 0; i < b64List.length; i++) {
         const photoMeta = {
@@ -3518,28 +3588,12 @@ class DashboardApp {
 
         const attached = PhotoManager.attachPhotoToItem(this.currentData, photoMeta, true);
         await PhotoDB.savePhoto({ id: attached.photoId, ...attached });
+        addedPhotos.push(attached);
+      }
 
-        // Asynchronous Firebase Cloud Storage upload with progress tracking
-        const pId = attached.photoId;
-        if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
-          this.uploadProgressMap.set(pId, 0);
-          window.firebaseService.uploadPhotoToStorage(this.currentReportId, pId, attached.url, (pct) => {
-            this.uploadProgressMap.set(pId, pct);
-          }).then(async (url) => {
-            this.uploadProgressMap.set(pId, 100);
-            if (url && url.startsWith('http')) {
-              const livePhoto = (this.currentData.photos || []).find(p => p && (p.photoId === pId || p.id === pId));
-              if (livePhoto) {
-                livePhoto.url = url;
-                await PhotoDB.savePhoto({ id: livePhoto.photoId, ...livePhoto });
-                this.debouncedSaveAndRender(false);
-              }
-            }
-          }).catch(e => {
-            this.uploadProgressMap.set(pId, 100);
-            console.warn('Background photo storage upload notice:', e);
-          });
-        }
+      const targetLabel = this.activePhotoTarget.label;
+      if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
+        window.firebaseService.queueBackgroundPhotoUploads(this.currentReportId, addedPhotos);
       }
 
       this.closeAddPhotoModal();
@@ -3551,7 +3605,7 @@ class DashboardApp {
       this.renderPhotoGrid();
       this.debouncedSaveAndRender(false);
       this.updateSectionIndicators();
-      this.showToast(`✓ Attached ${b64List.length} photo(s) to ${this.activePhotoTarget.label}`);
+      this.showToast(`✓ Attached ${b64List.length} photo(s) to ${targetLabel}`);
       return;
     }
 
@@ -3581,6 +3635,7 @@ class DashboardApp {
       caption = captionVal || (slot ? slot.defaultCaption : 'Inspection Photo');
     }
 
+    const addedPhotos = [];
     for (let i = 0; i < b64List.length; i++) {
       const newRecord = {
         sectionId: 'general',
@@ -3595,28 +3650,11 @@ class DashboardApp {
 
       const attached = PhotoManager.attachPhotoToItem(this.currentData, newRecord, true);
       await PhotoDB.savePhoto({ id: attached.photoId, ...attached });
+      addedPhotos.push(attached);
+    }
 
-      // Asynchronous Firebase Cloud Storage upload with progress tracking
-      const pId = attached.photoId;
-      if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
-        this.uploadProgressMap.set(pId, 0);
-        window.firebaseService.uploadPhotoToStorage(this.currentReportId, pId, attached.url, (pct) => {
-          this.uploadProgressMap.set(pId, pct);
-        }).then(async (url) => {
-          this.uploadProgressMap.set(pId, 100);
-          if (url && url.startsWith('http')) {
-            const livePhoto = (this.currentData.photos || []).find(p => p && (p.photoId === pId || p.id === pId));
-            if (livePhoto) {
-              livePhoto.url = url;
-              await PhotoDB.savePhoto({ id: livePhoto.photoId, ...livePhoto });
-              this.debouncedSaveAndRender(false);
-            }
-          }
-        }).catch(e => {
-          this.uploadProgressMap.set(pId, 100);
-          console.warn('Background photo storage upload notice:', e);
-        });
-      }
+    if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
+      window.firebaseService.queueBackgroundPhotoUploads(this.currentReportId, addedPhotos);
     }
 
     this.closeAddPhotoModal();
@@ -3638,6 +3676,7 @@ class DashboardApp {
 
     this.uploadProgressMap = this.uploadProgressMap || new Map();
     const timestamp = CameraManager.getFormattedTimestamp ? CameraManager.getFormattedTimestamp() : new Date().toLocaleString('en-GB');
+    const addedPhotos = [];
 
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
@@ -3656,26 +3695,10 @@ class DashboardApp {
 
         const attached = PhotoManager.attachPhotoToItem(this.currentData, photoMeta, true);
         await PhotoDB.savePhoto({ id: attached.photoId, ...attached });
+        addedPhotos.push(attached);
 
-        const pId = attached.photoId;
-        if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
-          this.uploadProgressMap.set(pId, 0);
-          window.firebaseService.uploadPhotoToStorage(this.currentReportId, pId, attached.url, (pct) => {
-            this.uploadProgressMap.set(pId, pct);
-          }).then(async (url) => {
-            this.uploadProgressMap.set(pId, 100);
-            if (url && url.startsWith('http')) {
-              const livePhoto = (this.currentData.photos || []).find(p => p && (p.photoId === pId || p.id === pId));
-              if (livePhoto) {
-                livePhoto.url = url;
-                await PhotoDB.savePhoto({ id: livePhoto.photoId, ...livePhoto });
-                this.debouncedSaveAndRender(false);
-              }
-            }
-          }).catch(e => {
-            this.uploadProgressMap.set(pId, 100);
-            console.warn('Batch photo storage upload notice:', e);
-          });
+        if (i % 3 === 2) {
+          await new Promise(resolve => setTimeout(resolve, 0));
         }
       } catch (err) {
         console.error('Error processing batch image file:', file.name, err);
@@ -3685,14 +3708,19 @@ class DashboardApp {
     const batchInput = document.getElementById('batch-photo-input');
     if (batchInput) batchInput.value = '';
 
+    this._photosDirty = true;
+    if (addedPhotos.length > 0 && window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
+      window.firebaseService.queueBackgroundPhotoUploads(this.currentReportId, addedPhotos);
+    }
+
     this.renderBearingsTable();
     this.renderGearsTable();
     this.renderAuxiliaryTables();
     this.renderSectionPhotos();
     this.renderPhotoGrid();
-    this.debouncedSaveAndRender();
+    this.debouncedSaveAndRender(false);
     this.updateSectionIndicators();
-    this.showToast(`✓ Added ${files.length} photo(s) to report`);
+    this.showToast(`✓ Added ${addedPhotos.length} photo(s) to report`);
   }
 
   // Real-Time Camera Snap & Attach Handler
@@ -3715,26 +3743,10 @@ class DashboardApp {
 
     const attached = PhotoManager.attachPhotoToItem(this.currentData, photoMeta, true);
     await PhotoDB.savePhoto({ id: attached.photoId, ...attached });
+    this._photosDirty = true;
 
-    const pId = attached.photoId;
     if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
-      this.uploadProgressMap.set(pId, 0);
-      window.firebaseService.uploadPhotoToStorage(this.currentReportId, pId, attached.url, (pct) => {
-        this.uploadProgressMap.set(pId, pct);
-      }).then(async (url) => {
-        this.uploadProgressMap.set(pId, 100);
-        if (url && url.startsWith('http')) {
-          const livePhoto = (this.currentData.photos || []).find(p => p && (p.photoId === pId || p.id === pId));
-          if (livePhoto) {
-            livePhoto.url = url;
-            await PhotoDB.savePhoto({ id: livePhoto.photoId, ...livePhoto });
-            this.debouncedSaveAndRender(false);
-          }
-        }
-      }).catch(e => {
-        this.uploadProgressMap.set(pId, 100);
-        console.warn('Camera photo storage upload notice:', e);
-      });
+      window.firebaseService.queueBackgroundPhotoUploads(this.currentReportId, [attached]);
     }
 
     this.renderBearingsTable();
@@ -3742,7 +3754,7 @@ class DashboardApp {
     this.renderAuxiliaryTables();
     this.renderSectionPhotos();
     this.renderPhotoGrid();
-    this.debouncedSaveAndRender();
+    this.debouncedSaveAndRender(false);
     this.updateSectionIndicators();
     this.showToast('✓ Photo captured and attached to report');
   }
@@ -4281,15 +4293,20 @@ class DashboardApp {
     clearTimeout(this.saveTimeout);
     // 600ms debounce prevents CPU and memory exhaustion while typing
     this.saveTimeout = setTimeout(async () => {
-      this.saveDraftToLocalStorage(this.currentData, this.currentUser?.uid);
-      await this.syncActiveReportToDB();
-      this.setSaveStatus('saved');
-      
-      // CRITICAL MEMORY OPTIMIZATION: Only render preview if explicitly requested AND modal is active
-      const modal = document.getElementById('report-modal');
-      const isModalVisible = modal && modal.classList.contains('active');
-      if (shouldRenderPreview && isModalVisible) {
-        this.renderPreview();
+      try {
+        this.saveDraftToLocalStorage(this.currentData, this.currentUser?.uid);
+        await this.syncActiveReportToDB();
+        this.setSaveStatus('saved');
+
+        // CRITICAL MEMORY OPTIMIZATION: Only render preview if explicitly requested AND modal is active
+        const modal = document.getElementById('report-modal');
+        const isModalVisible = modal && modal.classList.contains('active');
+        if (shouldRenderPreview && isModalVisible) {
+          this.renderPreview();
+        }
+      } catch (err) {
+        console.warn('Auto-save notice:', err);
+        this.setSaveStatus('unsaved');
       }
     }, 600);
   }
@@ -4302,6 +4319,9 @@ class DashboardApp {
     if (status === 'saving') {
       indicator.className = 'autosave-indicator saving';
       text.innerText = 'Saving...';
+    } else if (status === 'unsaved' || status === 'error') {
+      indicator.className = 'autosave-indicator saving';
+      text.innerText = 'Save Retry Needed';
     } else {
       indicator.className = 'autosave-indicator saved';
       text.innerText = 'Saved';
@@ -4347,7 +4367,7 @@ class DashboardApp {
       wrap.classList.remove('active');
     }
     this.syncFormToCurrentData();
-    this.renderPreview();
+    this.renderPreview(true);
     window.print();
   }
 
@@ -4543,7 +4563,7 @@ class DashboardApp {
 
     this.closeReleaseModal();
     this.renderWorkspace();
-    this.renderPreview();
+    this.renderPreview(true);
     this.showToast('✓ Metadata authorized. Generating high-resolution PDF...');
 
     setTimeout(() => {
