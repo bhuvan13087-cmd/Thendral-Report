@@ -35,6 +35,7 @@ class FirebaseService {
     this._activePhotoUploads = new Map();
     this._bgUploadTimers = new Map();
     this._storageCooldownUntil = 0;
+    this._lastStorageError = null;
 
     this.init();
   }
@@ -593,12 +594,35 @@ class FirebaseService {
     }
   }
 
+  getPhotoUploadErrorMessage(err) {
+    if (!err) return 'Cloud Storage upload failed';
+    const code = String(err.code || '').toLowerCase();
+    const msg = String(err.message || '').toLowerCase();
+    if (
+      code.includes('retry-limit-exceeded') ||
+      msg.includes('retry-limit-exceeded') ||
+      msg.includes('404') ||
+      msg.includes('not found') ||
+      msg.includes('timed out')
+    ) {
+      return 'Cloud Storage bucket unavailable (storage/retry-limit-exceeded) — enable Firebase Storage in Firebase Console';
+    }
+    if (code.includes('unauthorized') || code.includes('unauthenticated') || msg.includes('403')) {
+      return 'Cloud Storage permission denied — verify storage.rules and login session';
+    }
+    return err.message || 'Cloud Storage upload failed';
+  }
+
   // ==========================================
   // CLOUD FIRESTORE REPORT PERSISTENCE
   // ==========================================
-  async uploadPendingPhotosForReport(reportId, photos) {
+  async uploadPendingPhotosForReport(reportId, photos, options = {}) {
     if (!this.storage || !this.currentUser || !Array.isArray(photos) || photos.length === 0) {
       return { uploaded: 0, failed: 0 };
+    }
+
+    if (options.bypassCooldown) {
+      this._storageCooldownUntil = 0;
     }
 
     const pending = photos.filter(p =>
@@ -610,20 +634,32 @@ class FirebaseService {
 
     // Circuit breaker: if Storage recently timed out / was unreachable, skip blocking remaining chunks
     if (this._storageCooldownUntil && Date.now() < this._storageCooldownUntil) {
-      pending.forEach(p => { p.uploadStatus = 'failed'; });
-      return { uploaded: 0, failed: pending.length };
+      const cachedMsg = this._lastStorageError?.message || 'Cloud Storage temporarily unavailable (retry cooldown active)';
+      pending.forEach(p => {
+        p.uploadStatus = 'failed';
+        p.uploadError = cachedMsg;
+        window.app?.updatePhotoUploadUI?.(p.photoId || p.id, p);
+      });
+      return { uploaded: 0, failed: pending.length, error: cachedMsg };
     }
 
     let uploaded = 0;
     let failed = 0;
+    let lastError = '';
     const CHUNK_SIZE = 3;
     const startedAt = Date.now();
     const MAX_BATCH_WAIT_MS = 16000;
 
     for (let i = 0; i < pending.length; i += CHUNK_SIZE) {
-      if (Date.now() - startedAt > MAX_BATCH_WAIT_MS) {
+      // Only enforce short batch deadline when nothing has succeeded yet (prevents long hang on dead Storage)
+      if (uploaded === 0 && (Date.now() - startedAt > MAX_BATCH_WAIT_MS)) {
         const remaining = pending.slice(i);
-        remaining.forEach(p => { p.uploadStatus = 'failed'; });
+        const timeoutMsg = lastError || 'Cloud Storage upload batch timed out';
+        remaining.forEach(p => {
+          p.uploadStatus = 'failed';
+          p.uploadError = timeoutMsg;
+          window.app?.updatePhotoUploadUI?.(p.photoId || p.id, p);
+        });
         failed += remaining.length;
         break;
       }
@@ -635,19 +671,32 @@ class FirebaseService {
         photo.id = photo.id || photoId;
         photo.uploadStatus = 'uploading';
         photo.uploadProgress = 0;
+        photo.uploadError = '';
+        window.app?.updatePhotoUploadUI?.(photoId, photo);
 
+        let chunkErrMsg = '';
         try {
-          const downloadUrl = await this.uploadPhotoToStorage(reportId, photoId, photo.url, (pct) => {
-            photo.uploadProgress = pct;
-            if (window.app && window.app.uploadProgressMap) {
-              window.app.uploadProgressMap.set(photoId, pct);
+          const downloadUrl = await this.uploadPhotoToStorage(
+            reportId,
+            photoId,
+            photo.url,
+            (pct) => {
+              photo.uploadProgress = pct;
+              if (window.app && window.app.uploadProgressMap) {
+                window.app.uploadProgressMap.set(photoId, pct);
+              }
+              window.app?.updatePhotoUploadUI?.(photoId, photo);
+            },
+            (errMsg) => {
+              chunkErrMsg = errMsg;
             }
-          });
+          );
           if (downloadUrl && downloadUrl.startsWith('http')) {
             photo.cloudUrl = downloadUrl;
             photo.storagePath = `reports/${reportId}/photos/${photoId}.jpg`;
             photo.uploadStatus = 'uploaded';
             photo.uploadProgress = 100;
+            photo.uploadError = '';
             uploaded++;
             if (window.app && window.app.currentData && Array.isArray(window.app.currentData.photos)) {
               const livePhoto = window.app.currentData.photos.find(p => p && (p.photoId === photoId || p.id === photoId));
@@ -656,18 +705,28 @@ class FirebaseService {
                 livePhoto.storagePath = photo.storagePath;
                 livePhoto.uploadStatus = 'uploaded';
                 livePhoto.uploadProgress = 100;
+                livePhoto.uploadError = '';
               }
             }
+            window.app?.updatePhotoUploadUI?.(photoId, photo);
             if (window.PhotoDB && typeof window.PhotoDB.savePhoto === 'function') {
               window.PhotoDB.savePhoto({ id: photoId, ...photo, cloudUrl: downloadUrl }).catch(() => {});
             }
           } else {
+            const errText = chunkErrMsg || this._lastStorageError?.message || 'Cloud Storage upload did not return a download URL';
             photo.uploadStatus = 'failed';
+            photo.uploadError = errText;
+            lastError = errText;
             failed++;
+            window.app?.updatePhotoUploadUI?.(photoId, photo);
           }
         } catch (err) {
+          const errText = this.getPhotoUploadErrorMessage(err);
           photo.uploadStatus = 'failed';
+          photo.uploadError = errText;
+          lastError = errText;
           failed++;
+          window.app?.updatePhotoUploadUI?.(photoId, photo);
           console.warn(`Photo ${photoId} cloud upload failed (preserved locally):`, err);
         }
       }));
@@ -676,13 +735,18 @@ class FirebaseService {
       if (i === 0 && uploaded === 0 && failed > 0) {
         this._storageCooldownUntil = Date.now() + 60000;
         const remaining = pending.slice(CHUNK_SIZE);
-        remaining.forEach(p => { p.uploadStatus = 'failed'; });
+        const errText = lastError || this._lastStorageError?.message || 'Cloud Storage bucket unavailable';
+        remaining.forEach(p => {
+          p.uploadStatus = 'failed';
+          p.uploadError = errText;
+          window.app?.updatePhotoUploadUI?.(p.photoId || p.id, p);
+        });
         failed += remaining.length;
         break;
       }
     }
 
-    return { uploaded, failed };
+    return { uploaded, failed, error: lastError };
   }
 
   async saveReportToCloud(reportRecord, options = {}) {
@@ -923,6 +987,11 @@ class FirebaseService {
     };
   }
 
+  isAdminUser() {
+    const role = (this.userProfile?.role || window.app?.userProfile?.role || '').toLowerCase();
+    return role === 'admin';
+  }
+
   async getAllReportsFromCloud() {
     if (!this.db || !this.currentUser || !this.auth?.currentUser) return [];
 
@@ -930,14 +999,6 @@ class FirebaseService {
       const uid = this.currentUser.uid;
       if (this.auth.currentUser.uid !== uid) return [];
       const reportsRef = this.db.collection('reports');
-      // Compliant queries matching strict Firestore security rules:
-      // 1. All reports owned by current user (private drafts + released)
-      // 2. All released shared team reports
-      const [ownSnap, releasedSnap] = await Promise.all([
-        reportsRef.where('createdByUid', '==', uid).get(),
-        reportsRef.where('status', '==', 'Released').get().catch(() => null)
-      ]);
-
       const merged = new Map();
       const collect = (snap) => {
         if (!snap) return;
@@ -946,6 +1007,28 @@ class FirebaseService {
           if (mapped) merged.set(mapped.id, mapped);
         });
       };
+
+      // Admin can inspect all users' drafts + released reports when Firestore rules allow isAdmin()
+      if (this.isAdminUser()) {
+        try {
+          const adminSnap = await reportsRef.get();
+          collect(adminSnap);
+          const list = Array.from(merged.values());
+          list.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+          return list;
+        } catch (adminErr) {
+          console.warn('Admin full reports query fallback to standard queries:', adminErr?.code || adminErr?.message);
+        }
+      }
+
+      // Compliant queries matching strict Firestore security rules:
+      // 1. All reports owned by current user (private drafts + released)
+      // 2. All released shared team reports
+      const [ownSnap, releasedSnap] = await Promise.all([
+        reportsRef.where('createdByUid', '==', uid).get(),
+        reportsRef.where('status', '==', 'Released').get().catch(() => null)
+      ]);
+
       collect(ownSnap);
       collect(releasedSnap);
 
@@ -1004,41 +1087,67 @@ class FirebaseService {
     try {
       const uid = this.currentUser.uid;
       const reportsRef = this.db.collection('reports');
-      const ownMap = new Map();
-      const releasedMap = new Map();
+      let unsubMain = null;
+      let unsubOwn = null;
+      let unsubReleased = null;
 
-      const emitMerged = () => {
-        const merged = new Map([...releasedMap, ...ownMap]);
-        const list = Array.from(merged.values());
-        list.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
-        callback(list);
+      const subscribeStandard = () => {
+        const ownMap = new Map();
+        const releasedMap = new Map();
+
+        const emitMerged = () => {
+          const merged = new Map([...releasedMap, ...ownMap]);
+          const list = Array.from(merged.values());
+          list.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+          callback(list);
+        };
+
+        unsubOwn = reportsRef.where('createdByUid', '==', uid).onSnapshot((snap) => {
+          ownMap.clear();
+          snap.forEach((doc) => {
+            const mapped = this._mapCloudReportDoc(doc);
+            if (mapped) ownMap.set(mapped.id, mapped);
+          });
+          emitMerged();
+        }, (err) => {
+          console.warn('Real-time own reports listener warning:', err);
+        });
+
+        unsubReleased = reportsRef.where('status', '==', 'Released').onSnapshot((snap) => {
+          releasedMap.clear();
+          snap.forEach((doc) => {
+            const mapped = this._mapCloudReportDoc(doc);
+            if (mapped) releasedMap.set(mapped.id, mapped);
+          });
+          emitMerged();
+        }, (err) => {
+          console.warn('Real-time released reports listener warning:', err);
+        });
       };
 
-      const unsubOwn = reportsRef.where('createdByUid', '==', uid).onSnapshot((snap) => {
-        ownMap.clear();
-        snap.forEach((doc) => {
-          const mapped = this._mapCloudReportDoc(doc);
-          if (mapped) ownMap.set(mapped.id, mapped);
+      if (this.isAdminUser()) {
+        unsubMain = reportsRef.onSnapshot((snap) => {
+          const allMap = new Map();
+          snap.forEach((doc) => {
+            const mapped = this._mapCloudReportDoc(doc);
+            if (mapped) allMap.set(mapped.id, mapped);
+          });
+          const list = Array.from(allMap.values());
+          list.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+          callback(list);
+        }, (err) => {
+          console.warn('Admin full reports listener warning, falling back to standard listeners:', err?.code || err?.message);
+          if (unsubMain) { try { unsubMain(); } catch (e) {} unsubMain = null; }
+          if (!unsubOwn) subscribeStandard();
         });
-        emitMerged();
-      }, (err) => {
-        console.warn('Real-time own reports listener warning:', err);
-      });
-
-      const unsubReleased = reportsRef.where('status', '==', 'Released').onSnapshot((snap) => {
-        releasedMap.clear();
-        snap.forEach((doc) => {
-          const mapped = this._mapCloudReportDoc(doc);
-          if (mapped) releasedMap.set(mapped.id, mapped);
-        });
-        emitMerged();
-      }, (err) => {
-        console.warn('Real-time released reports listener warning:', err);
-      });
+      } else {
+        subscribeStandard();
+      }
 
       return () => {
-        try { unsubOwn(); } catch (e) {}
-        try { unsubReleased(); } catch (e) {}
+        try { if (unsubMain) unsubMain(); } catch (e) {}
+        try { if (unsubOwn) unsubOwn(); } catch (e) {}
+        try { if (unsubReleased) unsubReleased(); } catch (e) {}
       };
     } catch (e) {
       console.warn('Error setting up report listener:', e);
@@ -1149,7 +1258,7 @@ class FirebaseService {
     this._bgUploadTimers.set(reportId, timer);
   }
 
-  async uploadPhotoToStorage(reportId, photoId, base64DataUrl, onProgress = null) {
+  async uploadPhotoToStorage(reportId, photoId, base64DataUrl, onProgress = null, onError = null) {
     if (!this.storage || !base64DataUrl || !base64DataUrl.startsWith('data:image')) {
       if (typeof onProgress === 'function') onProgress(100);
       return base64DataUrl; // Return as-is if storage unavailable or already a URL
@@ -1206,14 +1315,22 @@ class FirebaseService {
         // Enforce a 6s timeout so unreachable/unprovisioned Storage never hangs Save
         await this._withTimeout(uploadTask, 6000, 'Photo storage upload');
         const downloadURL = await this._withTimeout(uploadTask.snapshot.ref.getDownloadURL(), 5000, 'Photo download URL');
+        this._lastStorageError = null;
         if (typeof onProgress === 'function') onProgress(100);
         return downloadURL;
       } catch (err) {
         if (uploadTask && typeof uploadTask.cancel === 'function') {
           try { uploadTask.cancel(); } catch (e) {}
         }
-        console.warn('Storage upload warning, fallback to Base64 data URL:', err);
-        if (typeof onProgress === 'function') onProgress(100);
+        const friendlyErr = this.getPhotoUploadErrorMessage(err);
+        this._lastStorageError = {
+          code: err?.code || 'unknown',
+          message: friendlyErr,
+          raw: err?.message || '',
+          at: Date.now()
+        };
+        if (typeof onError === 'function') onError(friendlyErr, err);
+        console.warn('Storage upload warning, fallback to Base64 data URL:', friendlyErr, err);
         return base64DataUrl;
       } finally {
         this._activePhotoUploads.delete(dedupKey);

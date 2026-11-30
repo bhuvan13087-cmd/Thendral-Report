@@ -1048,7 +1048,12 @@ class DashboardApp {
       const meta = this.currentData.meta || {};
       const turb = this.currentData.turbine || {};
       const gen = this.currentData.generalInfo || {};
-      const uid = this.currentUser?.uid || this.currentData.createdByUid;
+      const sessionUid = this.currentUser?.uid || this.currentData.createdByUid || '';
+      const ownerUid = this.currentData.createdByUid || sessionUid;
+      const ownerName = this.currentData.createdByName || this.userProfile?.displayName || this.currentUser?.displayName || this.currentUser?.email || '';
+      if (ownerUid) this.currentData.createdByUid = ownerUid;
+      if (ownerName) this.currentData.createdByName = ownerName;
+      const uid = ownerUid;
 
       // A. Re-hydrate any empty URLs from PhotoDB if necessary (scoped by photoId or same reportId)
       const hasEmptyPhotoUrls = Array.isArray(this.currentData.photos) && this.currentData.photos.some(p => !p.url || p.url.trim().length === 0);
@@ -1118,15 +1123,16 @@ class DashboardApp {
         siteName: gen.siteName || '',
         reportDate: meta.reportDate || '',
         status: syncStatus || meta.status || 'Draft',
-        createdByUid: uid,
-        updatedByUid: uid,
+        createdByUid: ownerUid,
+        createdByName: ownerName,
+        updatedByUid: sessionUid,
         updatedAt: new Date().toISOString(),
         reportData: this.currentData
       };
 
       // 1. Always preserve data locally in IndexedDB and user-scoped localStorage
       await ReportDB.saveReport(record);
-      this.saveDraftToLocalStorage(this.currentData, uid);
+      this.saveDraftToLocalStorage(this.currentData, sessionUid);
 
       // 2. Cloud Firestore Sync (canonical source of truth when authenticated)
       if (window.firebaseService && window.firebaseService.currentUser) {
@@ -1140,7 +1146,7 @@ class DashboardApp {
           await window.firebaseService.saveReportToCloud(record, { waitForPhotos: syncOptions.waitForPhotos !== false });
           // Re-persist updated cloudUrl / uploadStatus metadata locally
           await ReportDB.saveReport(record);
-          this.saveDraftToLocalStorage(this.currentData, uid);
+          this.saveDraftToLocalStorage(this.currentData, sessionUid);
           this.updateCloudSyncBadge('synced');
           this.updateReportsCountBadge();
           const failedPhotos = (this.currentData.photos || []).filter(p => p && p.uploadStatus === 'failed').length;
@@ -1701,6 +1707,7 @@ class DashboardApp {
     let isCloudActive = false;
 
     const uid = this.currentUser?.uid || window.firebaseService?.currentUser?.uid;
+    const isAdmin = window.firebaseService?.isAdminUser?.() || (this.userProfile?.role || '').toLowerCase() === 'admin';
     // 2. Fetch from Cloud Firestore if authenticated & online (Single Source of Truth)
     if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
       try {
@@ -1710,11 +1717,11 @@ class DashboardApp {
       } catch (err) {
         console.warn('Cloud reports query error, fallback to local storage:', err);
         const allLocal = await ReportDB.getAllReports();
-        reports = allLocal.filter(r => !uid || r.createdByUid === uid || r.status === 'Released');
+        reports = allLocal.filter(r => isAdmin || !uid || r.createdByUid === uid || r.status === 'Released');
       }
     } else {
       const allLocal = await ReportDB.getAllReports();
-      reports = allLocal.filter(r => !uid || r.createdByUid === uid || r.status === 'Released');
+      reports = allLocal.filter(r => isAdmin || !uid || r.createdByUid === uid || r.status === 'Released');
     }
 
     // Update history sidebar badge
@@ -1742,7 +1749,8 @@ class DashboardApp {
         const cust = (r.customerName || r.customer || '').toLowerCase();
         const site = (r.siteName || '').toLowerCase();
         const gearbox = (r.gearboxSerialNumber || '').toLowerCase();
-        const match = doc.includes(query) || turb.includes(query) || cust.includes(query) || site.includes(query) || gearbox.includes(query);
+        const creator = (r.createdByName || r.auditMetadata?.createdByName || r.createdByUid || '').toLowerCase();
+        const match = doc.includes(query) || turb.includes(query) || cust.includes(query) || site.includes(query) || gearbox.includes(query) || creator.includes(query);
         if (!match) return false;
       }
 
@@ -1839,6 +1847,10 @@ class DashboardApp {
               <div class="history-data-item">
                 <span class="history-data-label">Gearbox / Serial:</span>
                 <span class="history-data-val font-mono">${r.gearboxSerialNumber || r.padNumber || 'N/A'}</span>
+              </div>
+              <div class="history-data-item">
+                <span class="history-data-label">Created By:</span>
+                <span class="history-data-val">${this._escapeHtml(r.createdByName || r.auditMetadata?.createdByName || r.createdByUid || 'Engineer')}</span>
               </div>
               <div class="history-data-item">
                 <span class="history-data-label">Last Modified:</span>
@@ -1974,6 +1986,12 @@ class DashboardApp {
     ThendralReportStore.sanitizeReportData(this.currentData);
     this.currentReportId = record.id || record.reportId;
 
+    // Preserve original creator ownership so Admin viewing/inspecting another user's draft never reassigns it
+    const originalCreatorUid = record.createdByUid || record.auditMetadata?.createdByUid || this.currentData.createdByUid || '';
+    const originalCreatorName = record.createdByName || record.auditMetadata?.createdByName || this.currentData.createdByName || '';
+    if (originalCreatorUid) this.currentData.createdByUid = originalCreatorUid;
+    if (originalCreatorName) this.currentData.createdByName = originalCreatorName;
+
     if (!this.currentData.meta) this.currentData.meta = {};
     const docNo = (this.currentData.meta.reportDocNo && this.currentData.meta.reportDocNo.trim() !== '' && this.currentData.meta.reportDocNo !== '—')
       ? this.currentData.meta.reportDocNo
@@ -1990,7 +2008,7 @@ class DashboardApp {
 
     // Merge any locally cached photo data from PhotoDB (strictly scoped by photoId or same reportId + UID)
     try {
-      const uid = this.currentUser?.uid || this.currentData.createdByUid;
+      const uid = originalCreatorUid || this.currentUser?.uid || this.currentData.createdByUid;
       const localPhotos = await PhotoDB.getAllPhotos();
       if (Array.isArray(localPhotos) && localPhotos.length > 0) {
         const byIdMap = new Map();
@@ -3547,6 +3565,9 @@ class DashboardApp {
                 <div class="photo-card-name">${pointName}</div>
               </div>
               <input type="text" class="photo-caption-input" value="${safeCaptionAttr}" oninput="app.updatePhotoCaption('${safePidJs}', this.value)" onchange="app.updatePhotoCaption('${safePidJs}', this.value)" placeholder="Enter observation / caption...">
+              <div class="photo-upload-status-row" data-photo-upload-status="${this._escapeAttr(pId)}" style="font-size:0.75rem;margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                ${this._formatPhotoUploadStatusHtml(p, safePidJs)}
+              </div>
             </div>
             <div class="photo-card-actions">
               <button type="button" class="btn btn-outline btn-sm" onclick="app.openEditPhotoModal('${safePidJs}', '${safeItemJs}', '${safePointJs}', '${safeCaptionJs}')">
@@ -3561,6 +3582,70 @@ class DashboardApp {
         }).join('')}
       </div>
     `;
+  }
+
+  _escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  _escapeAttr(str) {
+    return this._escapeHtml(str).replace(/"/g, '&quot;');
+  }
+
+  _formatPhotoUploadStatusHtml(photo, safePidJs = '') {
+    if (!photo) return '';
+    const pidJs = safePidJs || String(photo.photoId || photo.id || '').replace(/'/g, "\\'");
+    if ((photo.cloudUrl && String(photo.cloudUrl).startsWith('http')) || photo.uploadStatus === 'uploaded') {
+      return '<span style="color:#15803d;font-weight:600;">☁️ Cloud Storage (100%)</span>';
+    }
+    if (photo.uploadStatus === 'uploading') {
+      const pct = Math.max(0, Math.min(100, Number(photo.uploadProgress || 0)));
+      return `<span style="color:#0369a1;font-weight:600;">⏳ Uploading ${pct}%...</span>`;
+    }
+    if (photo.uploadStatus === 'failed') {
+      const errMsg = photo.uploadError || 'Cloud upload failed';
+      return `<span style="color:#b91c1c;font-weight:600;" title="${this._escapeAttr(errMsg)}">⚠️ ${this._escapeHtml(errMsg)}</span> <button type="button" class="btn btn-outline btn-sm" style="padding:1px 6px;font-size:0.7rem;" onclick="app.retryPhotoUpload('${pidJs}')">↻ Retry</button>`;
+    }
+    return '<span style="color:#475569;">📱 Local backup ready • Pending cloud sync</span>';
+  }
+
+  updatePhotoUploadUI(photoId, photo) {
+    if (!photoId || typeof document === 'undefined') return;
+    const rows = document.querySelectorAll('.photo-upload-status-row');
+    for (const el of rows) {
+      if (el.getAttribute('data-photo-upload-status') === photoId) {
+        el.innerHTML = this._formatPhotoUploadStatusHtml(photo);
+      }
+    }
+  }
+
+  async retryPhotoUpload(photoId) {
+    if (!photoId || !this.currentData || !Array.isArray(this.currentData.photos)) return;
+    const photo = this.currentData.photos.find(p => p && (p.photoId === photoId || p.id === photoId));
+    if (!photo) return;
+    if (!window.firebaseService || !window.firebaseService.currentUser) {
+      this.showToast('⚠️ Sign in required to upload photo to Cloud Storage');
+      return;
+    }
+
+    photo.uploadStatus = 'uploading';
+    photo.uploadProgress = 0;
+    photo.uploadError = '';
+    this.updatePhotoUploadUI(photoId, photo);
+
+    const res = await window.firebaseService.uploadPendingPhotosForReport(this.currentReportId, [photo], { bypassCooldown: true });
+    this.updatePhotoUploadUI(photoId, photo);
+
+    if (res.uploaded > 0 && photo.cloudUrl) {
+      this._photosDirty = true;
+      await this.syncActiveReportToDB();
+      this.showToast('✓ Photo uploaded to Cloud Storage');
+    } else {
+      this.showToast(`⚠️ ${photo.uploadError || res.error || 'Cloud Storage upload failed'}`);
+    }
   }
 
   // Open Modal to Add / Attach Photo (General Hub)
@@ -4587,6 +4672,8 @@ class DashboardApp {
 
       this.currentData = JSON.parse(JSON.stringify(SAMPLE_REPORTS.clean_blank_report || SAMPLE_REPORTS.borescope_inspection_v110));
       this.currentData.createdByUid = this.currentUser?.uid || '';
+      const creatorNameInit = (window.firebaseService?.userProfile?.displayName) || (window.firebaseService?.currentUser?.displayName) || (window.firebaseService?.currentUser?.email) || '';
+      if (creatorNameInit) this.currentData.createdByName = creatorNameInit;
       this.currentData.photos = [];
       this.currentData.signatures = { engineerSigUrl: '', reviewerSigUrl: '' };
       this.currentData.meta.reportDocNo = newDocNo;

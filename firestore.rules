@@ -48,7 +48,7 @@ service cloud.firestore {
     //   - customInspections: list (optional, <= 200 items)
     //   - summary: map (optional, <= 30 keys)
     //   - signatures: map (optional, <= 20 keys)
-    //   - photos: list (required, <= 500 items)
+    //   - photos: list (required, lightweight metadata/ordering entries; no fixed count limit, bounded by Firestore 1 MiB doc limit)
     //   - reportData: map (required, <= 100 keys)
     //   - auditMetadata: map (required; auditMetadata.createdByUid is immutable)
     //   - createdByUid: string (required, immutable, <= 128 chars)
@@ -169,7 +169,7 @@ service cloud.firestore {
              data.auditMetadata.createdByUid.size() > 0 &&
              data.auditMetadata.createdByUid.size() <= 128 &&
              data.isDeleted is bool &&
-             data.photos is list && data.photos.size() <= 500 &&
+             data.photos is list &&
              data.reportData is map && data.reportData.size() <= 100 &&
              (!('edition' in data) || (data.edition is string && data.edition.size() <= 16)) &&
              (!('templateId' in data) || (data.templateId is string && data.templateId.size() <= 128)) &&
@@ -284,10 +284,12 @@ service cloud.firestore {
       }
 
       // READ:
-      // - Private drafts (status != 'Released') are strictly private to their creator
-      // - Released reports (status == 'Released') are readable by authenticated team/reviewers/admins
-      //   (matches firebase-service.js queries: where('createdByUid', '==', uid) & where('status', '==', 'Released'))
+      // - Admins (role == 'admin' in users/{request.auth.uid}) can read/view all reports, including all users' saved drafts
+      // - Normal users can read only their own drafts/reports (isReportCreator()) and Released reports (status == 'Released')
+      // - Normal users must NEVER read another user's private draft (status != 'Released')
+      //   (matches firebase-service.js queries: where('createdByUid', '==', uid), where('status', '==', 'Released'), and admin queries)
       allow read: if isAuthenticated() && (
+        isAdmin() ||
         isReportCreator() ||
         resource.data.status == 'Released'
       );
