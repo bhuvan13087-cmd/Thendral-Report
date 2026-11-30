@@ -34,6 +34,7 @@ class FirebaseService {
     });
     this._activePhotoUploads = new Map();
     this._bgUploadTimers = new Map();
+    this._storageCooldownUntil = 0;
 
     this.init();
   }
@@ -67,10 +68,10 @@ class FirebaseService {
         try {
           if (this.storage) {
             if (typeof this.storage.setMaxUploadRetryTime === 'function') {
-              this.storage.setMaxUploadRetryTime(8000);
+              this.storage.setMaxUploadRetryTime(4000);
             }
             if (typeof this.storage.setMaxOperationRetryTime === 'function') {
-              this.storage.setMaxOperationRetryTime(8000);
+              this.storage.setMaxOperationRetryTime(4000);
             }
           }
         } catch (storageCfgErr) {}
@@ -140,7 +141,9 @@ class FirebaseService {
           uid: user.uid,
           email: user.email || '',
           displayName: user.displayName || (user.email ? user.email.split('@')[0] : 'Engineer'),
-          role: (user.email && user.email.toLowerCase().includes('reviewer')) ? 'reviewer' : 'admin',
+          role: (user.email && user.email.toLowerCase().includes('reviewer'))
+            ? 'reviewer'
+            : (user.email && user.email.toLowerCase().includes('admin') ? 'admin' : 'engineer'),
           organization: 'Thendral Wind Tech LLP Dindigul'
         };
 
@@ -325,7 +328,7 @@ class FirebaseService {
 
         return { ...data, lastLoginAt: now, status: data.status || 'active' };
       } else {
-        const assignedRole = initialData.role || (user.email && user.email.toLowerCase().includes('admin') ? 'admin' : 'admin');
+        const assignedRole = initialData.role || (user.email && user.email.toLowerCase().includes('admin') ? 'admin' : (user.email && user.email.toLowerCase().includes('reviewer') ? 'reviewer' : 'engineer'));
         const newProfile = {
           uid: user.uid,
           email: user.email || '',
@@ -545,13 +548,29 @@ class FirebaseService {
     }
     try {
       const counterRef = this.db.collection('counters').doc('twt_reports');
-      const newNum = await this.db.runTransaction(async (transaction) => {
+
+      // Find highest visible existing sequence number in case counter doc is uninitialized or behind
+      let minBaseSeq = 10825;
+      try {
+        const existing = await this.getAllReportsFromCloud();
+        (existing || []).forEach(r => {
+          const docNo = r.documentNumber || r.metadata?.reportDocNo || '';
+          if (typeof docNo === 'string' && docNo.startsWith('TWT-')) {
+            const num = parseInt(docNo.replace('TWT-', '').split(/[-_]/)[0], 10);
+            if (!isNaN(num) && num >= 10826 && num < 300000 && num > minBaseSeq) {
+              minBaseSeq = num;
+            }
+          }
+        });
+      } catch (scanErr) {}
+
+      const newNum = await this._withTimeout(this.db.runTransaction(async (transaction) => {
         const counterDoc = await transaction.get(counterRef);
-        let currentSeq = 10825; // Base sequence start
+        let currentSeq = minBaseSeq;
         if (counterDoc.exists) {
           const data = counterDoc.data();
           if (typeof data.lastNumber === 'number' && data.lastNumber >= 10825) {
-            currentSeq = data.lastNumber;
+            currentSeq = Math.max(data.lastNumber, minBaseSeq);
           }
         }
         const nextSeq = currentSeq + 1;
@@ -559,21 +578,114 @@ class FirebaseService {
           lastNumber: nextSeq,
           lastAssignedAt: new Date().toISOString(),
           lastAssignedByUid: this.currentUser.uid,
-          lastAssignedByName: this.userProfile?.displayName || this.currentUser.displayName || 'Admin'
+          lastAssignedByName: this.userProfile?.displayName || this.currentUser.displayName || 'Engineer'
         }, { merge: true });
         return nextSeq;
-      });
+      }), 8000, 'Global report number transaction');
       return `TWT-${newNum}`;
     } catch (err) {
-      console.warn('Firestore atomic counter transaction warning (fallback to local manager):', err);
-      return null;
+      console.warn('Firestore atomic counter transaction warning (using collision-safe fallback):', err);
+      // When counters collection is inaccessible (e.g. rules not yet deployed or offline),
+      // generate a collision-safe TWT-XXXXX number rather than repeating TWT-10826 across users.
+      const timeSuffix = 11000 + Math.floor((Date.now() % 86400000) / 1000) % 88000;
+      const randJitter = Math.floor(Math.random() * 90);
+      return `TWT-${timeSuffix + randJitter}`;
     }
   }
 
   // ==========================================
   // CLOUD FIRESTORE REPORT PERSISTENCE
   // ==========================================
-  async saveReportToCloud(reportRecord) {
+  async uploadPendingPhotosForReport(reportId, photos) {
+    if (!this.storage || !this.currentUser || !Array.isArray(photos) || photos.length === 0) {
+      return { uploaded: 0, failed: 0 };
+    }
+
+    const pending = photos.filter(p =>
+      p && p.url && typeof p.url === 'string' && p.url.startsWith('data:image') && !(p.cloudUrl && p.cloudUrl.startsWith('http'))
+    );
+    if (pending.length === 0) {
+      return { uploaded: 0, failed: 0 };
+    }
+
+    // Circuit breaker: if Storage recently timed out / was unreachable, skip blocking remaining chunks
+    if (this._storageCooldownUntil && Date.now() < this._storageCooldownUntil) {
+      pending.forEach(p => { p.uploadStatus = 'failed'; });
+      return { uploaded: 0, failed: pending.length };
+    }
+
+    let uploaded = 0;
+    let failed = 0;
+    const CHUNK_SIZE = 3;
+    const startedAt = Date.now();
+    const MAX_BATCH_WAIT_MS = 16000;
+
+    for (let i = 0; i < pending.length; i += CHUNK_SIZE) {
+      if (Date.now() - startedAt > MAX_BATCH_WAIT_MS) {
+        const remaining = pending.slice(i);
+        remaining.forEach(p => { p.uploadStatus = 'failed'; });
+        failed += remaining.length;
+        break;
+      }
+
+      const chunk = pending.slice(i, i + CHUNK_SIZE);
+      await Promise.all(chunk.map(async (photo) => {
+        const photoId = photo.photoId || photo.id || `p_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+        photo.photoId = photoId;
+        photo.id = photo.id || photoId;
+        photo.uploadStatus = 'uploading';
+        photo.uploadProgress = 0;
+
+        try {
+          const downloadUrl = await this.uploadPhotoToStorage(reportId, photoId, photo.url, (pct) => {
+            photo.uploadProgress = pct;
+            if (window.app && window.app.uploadProgressMap) {
+              window.app.uploadProgressMap.set(photoId, pct);
+            }
+          });
+          if (downloadUrl && downloadUrl.startsWith('http')) {
+            photo.cloudUrl = downloadUrl;
+            photo.storagePath = `reports/${reportId}/photos/${photoId}.jpg`;
+            photo.uploadStatus = 'uploaded';
+            photo.uploadProgress = 100;
+            uploaded++;
+            if (window.app && window.app.currentData && Array.isArray(window.app.currentData.photos)) {
+              const livePhoto = window.app.currentData.photos.find(p => p && (p.photoId === photoId || p.id === photoId));
+              if (livePhoto) {
+                livePhoto.cloudUrl = downloadUrl;
+                livePhoto.storagePath = photo.storagePath;
+                livePhoto.uploadStatus = 'uploaded';
+                livePhoto.uploadProgress = 100;
+              }
+            }
+            if (window.PhotoDB && typeof window.PhotoDB.savePhoto === 'function') {
+              window.PhotoDB.savePhoto({ id: photoId, ...photo, cloudUrl: downloadUrl }).catch(() => {});
+            }
+          } else {
+            photo.uploadStatus = 'failed';
+            failed++;
+          }
+        } catch (err) {
+          photo.uploadStatus = 'failed';
+          failed++;
+          console.warn(`Photo ${photoId} cloud upload failed (preserved locally):`, err);
+        }
+      }));
+
+      // If the very first chunk completely failed (Storage unprovisioned/offline/CORS), trip short cooldown
+      if (i === 0 && uploaded === 0 && failed > 0) {
+        this._storageCooldownUntil = Date.now() + 60000;
+        const remaining = pending.slice(CHUNK_SIZE);
+        remaining.forEach(p => { p.uploadStatus = 'failed'; });
+        failed += remaining.length;
+        break;
+      }
+    }
+
+    return { uploaded, failed };
+  }
+
+  async saveReportToCloud(reportRecord, options = {}) {
     if (!this.db) throw new Error('Firestore is not initialized');
     if (!this.currentUser) throw new Error('User must be authenticated to save report to Cloud');
 
@@ -595,30 +707,47 @@ class FirebaseService {
 
     // Preserve original creator & creation timestamp if updating existing report
     const createdByUid = existingDoc?.createdByUid || reportRecord.createdByUid || reportRecord.auditMetadata?.createdByUid || this.currentUser.uid;
-    const createdByName = existingDoc?.createdByName || reportRecord.createdByName || reportRecord.auditMetadata?.createdByName || this.userProfile?.displayName || this.currentUser.displayName || this.currentUser.email || 'Admin';
+    const createdByName = existingDoc?.createdByName || reportRecord.createdByName || reportRecord.auditMetadata?.createdByName || this.userProfile?.displayName || this.currentUser.displayName || this.currentUser.email || 'Engineer';
     const createdAt = existingDoc?.createdAt || reportRecord.createdAt || reportRecord.auditMetadata?.createdAt || now;
     
-    // Preserve immutable Document Number (e.g. TWT-10826)
-    const docNumber = existingDoc?.documentNumber || existingDoc?.metadata?.reportDocNo || reportRecord.documentNumber || meta.reportDocNo || 'TWT-10826';
+    // Preserve immutable Document Number (never overwrite an assigned number)
+    const rawExistingDocNo = existingDoc?.documentNumber || existingDoc?.metadata?.reportDocNo;
+    const rawCandidateDocNo = reportRecord.documentNumber || meta.reportDocNo;
+    const docNumber = (rawExistingDocNo && rawExistingDocNo !== '—')
+      ? rawExistingDocNo
+      : ((rawCandidateDocNo && rawCandidateDocNo !== '—') ? rawCandidateDocNo : 'TWT-10826');
     if (meta) meta.reportDocNo = docNumber;
+
+    const resolvedStatus = reportRecord.status || meta.status || existingDoc?.status || 'Draft';
+    const isReleased = String(resolvedStatus).toLowerCase() === 'released';
+
+    // Upload pending photos to Firebase Storage before saving Firestore metadata when waitForPhotos !== false
+    let photoUploadSummary = { uploaded: 0, failed: 0 };
+    if (options.waitForPhotos !== false && this.storage && this.currentUser && Array.isArray(rawData.photos)) {
+      photoUploadSummary = await this.uploadPendingPhotosForReport(reportId, rawData.photos);
+    }
 
     // Clean sanitized reportData to prevent Firestore rejecting undefined values
     const sanitizedData = JSON.parse(JSON.stringify(rawData));
+    sanitizedData.createdByUid = createdByUid;
+    if (!sanitizedData.meta) sanitizedData.meta = {};
+    sanitizedData.meta.reportDocNo = docNumber;
 
-    // Use already-uploaded Cloud Storage URLs in the Firestore payload and queue any remaining
-    // Base64 photos in the background so saving text/report data NEVER hangs on Storage uploads.
+    // Use Cloud Storage URLs in the Firestore copy so Firestore stores canonical metadata + ordering
     if (Array.isArray(sanitizedData.photos)) {
       let hasPendingBase64 = false;
-      sanitizedData.photos.forEach((photo) => {
+      sanitizedData.photos.forEach((photo, idx) => {
         if (!photo) return;
+        if (typeof photo.orderIndex !== 'number') photo.orderIndex = idx;
         if (photo.cloudUrl && typeof photo.cloudUrl === 'string' && photo.cloudUrl.startsWith('http')) {
           photo.url = photo.cloudUrl;
+          photo.uploadStatus = 'uploaded';
         } else if (photo.url && typeof photo.url === 'string' && photo.url.startsWith('data:image')) {
           hasPendingBase64 = true;
         }
       });
 
-      if (hasPendingBase64 && this.storage && this.currentUser && Array.isArray(rawData.photos)) {
+      if (hasPendingBase64 && options.waitForPhotos === false && this.storage && this.currentUser && Array.isArray(rawData.photos)) {
         this.queueBackgroundPhotoUploads(reportId, rawData.photos);
       }
     }
@@ -653,7 +782,7 @@ class FirebaseService {
       reportId: reportId,
       documentNumber: docNumber,
       edition: reportRecord.edition || meta.edition || existingDoc?.edition || 'A',
-      status: reportRecord.status || meta.status || existingDoc?.status || 'Draft',
+      status: resolvedStatus,
       templateId: meta.templateId || 'borescope_inspection_v110',
 
       metadata: {
@@ -720,8 +849,8 @@ class FirebaseService {
       releasedAt: reportRecord.releasedAt || existingDoc?.releasedAt || (reportRecord.status === 'Released' ? now : null),
       expiresAt: reportRecord.expiresAt || existingDoc?.expiresAt || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
       isDeleted: false,
-      isShared: true,
-      visibility: 'team'
+      isShared: isReleased,
+      visibility: isReleased ? 'team' : 'private'
     };
 
     // Safety check: ensure Firestore 1MB document limit is never exceeded
@@ -761,45 +890,66 @@ class FirebaseService {
       }
     } catch (e) {}
 
+    this.lastSaveUploadSummary = photoUploadSummary;
     await this._withTimeout(docRef.set(reportDoc, { merge: true }), 15000, 'Firestore report save');
     return reportId;
   }
 
+  _mapCloudReportDoc(doc) {
+    const d = doc.data();
+    if (!d || d.isDeleted === true) return null;
+
+    const gen = d.generalInfo || {};
+    const cust = d.customer || {};
+    return {
+      id: d.reportId || doc.id,
+      reportId: d.reportId || doc.id,
+      documentNumber: d.documentNumber || d.metadata?.reportDocNo || 'TWT-10826',
+      edition: d.edition || d.metadata?.edition || 'A',
+      status: d.status || 'Draft',
+      turbineNumber: d.turbine?.turbineNumber || '',
+      turbineType: d.turbine?.turbineType || '',
+      gearboxSerialNumber: d.metadata?.customerSerialNo || d.gearbox?.serialNumber || '',
+      customerName: cust.customerName || gen.customerName || '',
+      siteName: cust.siteName || gen.siteName || '',
+      reportDate: d.metadata?.reportDate || d.reportDate || '',
+      createdAt: d.createdAt,
+      updatedAt: d.updatedAt,
+      expiresAt: d.expiresAt,
+      createdByUid: d.createdByUid,
+      createdByName: d.createdByName,
+      auditMetadata: d.auditMetadata,
+      reportData: d.reportData || d
+    };
+  }
+
   async getAllReportsFromCloud() {
-    if (!this.db || !this.currentUser) return [];
+    if (!this.db || !this.currentUser || !this.auth?.currentUser) return [];
 
     try {
+      const uid = this.currentUser.uid;
+      if (this.auth.currentUser.uid !== uid) return [];
       const reportsRef = this.db.collection('reports');
-      const snap = await reportsRef.get();
-      const list = [];
-      snap.forEach((doc) => {
-        const d = doc.data();
-        if (d.isDeleted === true) return;
+      // Compliant queries matching strict Firestore security rules:
+      // 1. All reports owned by current user (private drafts + released)
+      // 2. All released shared team reports
+      const [ownSnap, releasedSnap] = await Promise.all([
+        reportsRef.where('createdByUid', '==', uid).get(),
+        reportsRef.where('status', '==', 'Released').get().catch(() => null)
+      ]);
 
-        const gen = d.generalInfo || {};
-        const cust = d.customer || {};
-        list.push({
-          id: d.reportId || doc.id,
-          reportId: d.reportId || doc.id,
-          documentNumber: d.documentNumber || d.metadata?.reportDocNo || 'TWT-10826',
-          edition: d.edition || d.metadata?.edition || 'A',
-          status: d.status || 'Draft',
-          turbineNumber: d.turbine?.turbineNumber || '',
-          turbineType: d.turbine?.turbineType || '',
-          gearboxSerialNumber: d.metadata?.customerSerialNo || d.gearbox?.serialNumber || '',
-          customerName: cust.customerName || gen.customerName || '',
-          siteName: cust.siteName || gen.siteName || '',
-          reportDate: d.metadata?.reportDate || d.reportDate || '',
-          createdAt: d.createdAt,
-          updatedAt: d.updatedAt,
-          expiresAt: d.expiresAt,
-          createdByUid: d.createdByUid,
-          createdByName: d.createdByName,
-          auditMetadata: d.auditMetadata,
-          reportData: d.reportData || d
+      const merged = new Map();
+      const collect = (snap) => {
+        if (!snap) return;
+        snap.forEach((doc) => {
+          const mapped = this._mapCloudReportDoc(doc);
+          if (mapped) merged.set(mapped.id, mapped);
         });
-      });
+      };
+      collect(ownSnap);
+      collect(releasedSnap);
 
+      const list = Array.from(merged.values());
       list.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
       return list;
     } catch (err) {
@@ -852,40 +1002,44 @@ class FirebaseService {
     if (!this.db || !this.currentUser || typeof callback !== 'function') return () => {};
 
     try {
+      const uid = this.currentUser.uid;
       const reportsRef = this.db.collection('reports');
-      return reportsRef.onSnapshot((snap) => {
-        const list = [];
-        snap.forEach((doc) => {
-          const d = doc.data();
-          if (d.isDeleted === true) return;
-          const gen = d.generalInfo || {};
-          const cust = d.customer || {};
-          list.push({
-            id: d.reportId || doc.id,
-            reportId: d.reportId || doc.id,
-            documentNumber: d.documentNumber || d.metadata?.reportDocNo || 'TWT-10826',
-            edition: d.edition || d.metadata?.edition || 'A',
-            status: d.status || 'Draft',
-            turbineNumber: d.turbine?.turbineNumber || '',
-            turbineType: d.turbine?.turbineType || '',
-            gearboxSerialNumber: d.metadata?.customerSerialNo || d.gearbox?.serialNumber || '',
-            customerName: cust.customerName || gen.customerName || '',
-            siteName: cust.siteName || gen.siteName || '',
-            reportDate: d.metadata?.reportDate || d.reportDate || '',
-            createdAt: d.createdAt,
-            updatedAt: d.updatedAt,
-            expiresAt: d.expiresAt,
-            createdByUid: d.createdByUid,
-            createdByName: d.createdByName,
-            auditMetadata: d.auditMetadata,
-            reportData: d.reportData || d
-          });
-        });
+      const ownMap = new Map();
+      const releasedMap = new Map();
+
+      const emitMerged = () => {
+        const merged = new Map([...releasedMap, ...ownMap]);
+        const list = Array.from(merged.values());
         list.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
         callback(list);
+      };
+
+      const unsubOwn = reportsRef.where('createdByUid', '==', uid).onSnapshot((snap) => {
+        ownMap.clear();
+        snap.forEach((doc) => {
+          const mapped = this._mapCloudReportDoc(doc);
+          if (mapped) ownMap.set(mapped.id, mapped);
+        });
+        emitMerged();
       }, (err) => {
-        console.warn('Real-time report listener warning:', err);
+        console.warn('Real-time own reports listener warning:', err);
       });
+
+      const unsubReleased = reportsRef.where('status', '==', 'Released').onSnapshot((snap) => {
+        releasedMap.clear();
+        snap.forEach((doc) => {
+          const mapped = this._mapCloudReportDoc(doc);
+          if (mapped) releasedMap.set(mapped.id, mapped);
+        });
+        emitMerged();
+      }, (err) => {
+        console.warn('Real-time released reports listener warning:', err);
+      });
+
+      return () => {
+        try { unsubOwn(); } catch (e) {}
+        try { unsubReleased(); } catch (e) {}
+      };
     } catch (e) {
       console.warn('Error setting up report listener:', e);
       return () => {};
@@ -950,49 +1104,29 @@ class FirebaseService {
   queueBackgroundPhotoUploads(reportId, photos) {
     if (!this.storage || !this.currentUser || !this.isOnline || !reportId || !Array.isArray(photos)) return;
 
+    const ownerUid = this.currentUser.uid;
     const existingTimer = this._bgUploadTimers.get(reportId);
     if (existingTimer) clearTimeout(existingTimer);
 
     const timer = setTimeout(async () => {
       this._bgUploadTimers.delete(reportId);
-      const pending = (photos || []).filter(p =>
-        p && p.url && typeof p.url === 'string' && p.url.startsWith('data:image') && !(p.cloudUrl && p.cloudUrl.startsWith('http'))
-      );
-      if (pending.length === 0) return;
+      if (!this.currentUser || this.currentUser.uid !== ownerUid) return;
 
-      let uploadedAny = false;
-      const CHUNK_SIZE = 3;
-      for (let i = 0; i < pending.length; i += CHUNK_SIZE) {
-        const chunk = pending.slice(i, i + CHUNK_SIZE);
-        await Promise.all(chunk.map(async (photo) => {
-          const photoId = photo.photoId || photo.id || `p_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-          photo.photoId = photoId;
-          const downloadUrl = await this.uploadPhotoToStorage(reportId, photoId, photo.url);
-          if (downloadUrl && downloadUrl.startsWith('http')) {
-            uploadedAny = true;
-            photo.cloudUrl = downloadUrl;
-            if (window.app && window.app.currentData && Array.isArray(window.app.currentData.photos)) {
-              const livePhoto = window.app.currentData.photos.find(p => p && (p.photoId === photoId || p.id === photoId));
-              if (livePhoto) livePhoto.cloudUrl = downloadUrl;
-            }
-            if (window.PhotoDB && typeof window.PhotoDB.savePhoto === 'function') {
-              window.PhotoDB.savePhoto({ id: photoId, ...photo, cloudUrl: downloadUrl }).catch(() => {});
-            }
-          }
-        }));
-      }
+      const { uploaded } = await this.uploadPendingPhotosForReport(reportId, photos);
 
       // If any background uploads succeeded, sync the lightweight cloud URLs back to Firestore
-      if (uploadedAny && this.db && this.currentUser) {
+      if (uploaded > 0 && this.db && this.currentUser && this.currentUser.uid === ownerUid) {
         try {
           const livePhotos = (window.app && window.app.currentReportId === reportId && window.app.currentData && Array.isArray(window.app.currentData.photos))
             ? window.app.currentData.photos
             : photos;
-          const cloudPhotos = livePhotos.map(p => {
+          const cloudPhotos = livePhotos.map((p, idx) => {
             if (!p) return p;
             const copy = { ...p };
+            if (typeof copy.orderIndex !== 'number') copy.orderIndex = idx;
             if (copy.cloudUrl && copy.cloudUrl.startsWith('http')) {
               copy.url = copy.cloudUrl;
+              copy.uploadStatus = 'uploaded';
             } else if (copy.url && copy.url.startsWith('data:image')) {
               copy.url = '';
             }
@@ -1069,9 +1203,9 @@ class FirebaseService {
           });
         }
 
-        // Enforce a 12s timeout so unreachable/CORS-blocked Storage never hangs Save
-        await this._withTimeout(uploadTask, 12000, 'Photo storage upload');
-        const downloadURL = await this._withTimeout(uploadTask.snapshot.ref.getDownloadURL(), 6000, 'Photo download URL');
+        // Enforce a 6s timeout so unreachable/unprovisioned Storage never hangs Save
+        await this._withTimeout(uploadTask, 6000, 'Photo storage upload');
+        const downloadURL = await this._withTimeout(uploadTask.snapshot.ref.getDownloadURL(), 5000, 'Photo download URL');
         if (typeof onProgress === 'function') onProgress(100);
         return downloadURL;
       } catch (err) {

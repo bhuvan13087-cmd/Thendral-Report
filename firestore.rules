@@ -2,7 +2,73 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Helper functions
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId} (Firebase Auth UID)
+    // Fields:
+    //   - uid: string (required, immutable, matches {userId})
+    //   - email: string (required, <= 254 chars)
+    //   - displayName: string (optional, <= 200 chars)
+    //   - fullName: string (optional, <= 200 chars)
+    //   - role: string (required, 'admin' | 'reviewer' | 'engineer')
+    //   - status: string (required, 'active' | 'inactive' | 'suspended' | 'disabled')
+    //   - organization: string (optional, <= 200 chars)
+    //   - createdAt: timestamp | string (optional, immutable after creation)
+    //   - updatedAt: timestamp | string (optional)
+    //   - lastLoginAt: timestamp | string (optional)
+    //   - createdBy: string (optional, <= 128 chars)
+    //   - createdByEmail: string (optional, <= 254 chars)
+    //
+    // Collection: counters
+    // Document ID: {counterId} (e.g. 'twt_reports')
+    // Fields:
+    //   - lastNumber: int (required, >= 10826, monotonically increasing)
+    //   - lastAssignedAt: string (required, <= 64 chars)
+    //   - lastAssignedByUid: string (required, matches request.auth.uid)
+    //   - lastAssignedByName: string (required, <= 200 chars)
+    //
+    // Collection: reports
+    // Document ID: {reportId}
+    // Fields:
+    //   - reportId: string (required, immutable, <= 128 chars)
+    //   - documentNumber: string (required, <= 64 chars)
+    //   - edition: string (optional, <= 16 chars)
+    //   - status: string (required, 'Draft' | 'In Progress' | 'Submitted' | 'Approved' | 'Released')
+    //   - templateId: string (optional, <= 128 chars)
+    //   - metadata: map (optional, <= 50 keys)
+    //   - customer: map (optional, <= 30 keys)
+    //   - generalInfo: map (optional, <= 50 keys)
+    //   - turbine: map (optional, <= 50 keys)
+    //   - gearbox: map (optional, <= 50 keys)
+    //   - lubrication: map (optional, <= 50 keys)
+    //   - technicalMatrix: map (optional, <= 30 keys)
+    //   - customInspections: list (optional, <= 200 items)
+    //   - summary: map (optional, <= 30 keys)
+    //   - signatures: map (optional, <= 20 keys)
+    //   - photos: list (required, <= 500 items)
+    //   - reportData: map (required, <= 100 keys)
+    //   - auditMetadata: map (required; auditMetadata.createdByUid is immutable)
+    //   - createdByUid: string (required, immutable, <= 128 chars)
+    //   - createdByName: string (optional, <= 200 chars)
+    //   - updatedByUid: string (optional, <= 128 chars)
+    //   - updatedByName: string (optional, <= 200 chars)
+    //   - createdAt: string | timestamp (optional, immutable)
+    //   - updatedAt: string | timestamp (optional)
+    //   - releasedAt: string | timestamp | null (optional)
+    //   - expiresAt: string | timestamp | null (optional)
+    //   - isDeleted: bool (required, false on create)
+    //   - isShared: bool (optional; false for private drafts, true for Released)
+    //   - visibility: string (optional; 'private' | 'team')
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
     function isAuthenticated() {
       return request.auth != null;
     }
@@ -29,77 +95,240 @@ service cloud.firestore {
       return getUserRole() == 'reviewer' || isAdmin();
     }
 
-    function isAuthorizedUser() {
-      return isAuthenticated() && (isAdmin() || getUserRole() == 'engineer' || getUserRole() == 'reviewer');
+    function isValidTimestampOrDateString(val) {
+      return val is timestamp || (val is string && val.size() <= 64);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function allowedUserFields() {
+      return [
+        'uid', 'email', 'displayName', 'fullName', 'role', 'status',
+        'organization', 'createdAt', 'updatedAt', 'lastLoginAt',
+        'createdBy', 'createdByEmail'
+      ];
+    }
+
+    function isValidUser(data, userId) {
+      return hasRequiredFields(['uid', 'email', 'role']) &&
+             data.uid is string && data.uid == userId && data.uid.size() > 0 && data.uid.size() <= 128 &&
+             data.email is string && data.email.size() <= 254 &&
+             data.role is string && data.role in ['admin', 'reviewer', 'engineer'] &&
+             (!('status' in data) || (data.status is string && data.status in ['active', 'inactive', 'suspended', 'disabled'])) &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 200)) &&
+             (!('fullName' in data) || (data.fullName is string && data.fullName.size() <= 200)) &&
+             (!('organization' in data) || (data.organization is string && data.organization.size() <= 200)) &&
+             (!('createdAt' in data) || isValidTimestampOrDateString(data.createdAt)) &&
+             (!('updatedAt' in data) || isValidTimestampOrDateString(data.updatedAt)) &&
+             (!('lastLoginAt' in data) || isValidTimestampOrDateString(data.lastLoginAt)) &&
+             (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128)) &&
+             (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 254));
+    }
+
+    function isValidCounter(data) {
+      return hasOnlyAllowedFields(['lastNumber', 'lastAssignedAt', 'lastAssignedByUid', 'lastAssignedByName']) &&
+             hasRequiredFields(['lastNumber', 'lastAssignedAt', 'lastAssignedByUid', 'lastAssignedByName']) &&
+             data.lastNumber is int && data.lastNumber >= 10826 &&
+             data.lastAssignedAt is string && data.lastAssignedAt.size() > 0 && data.lastAssignedAt.size() <= 64 &&
+             data.lastAssignedByUid is string && data.lastAssignedByUid == request.auth.uid &&
+             data.lastAssignedByName is string && data.lastAssignedByName.size() <= 200;
+    }
+
+    function allowedReportFields() {
+      return [
+        'reportId', 'documentNumber', 'edition', 'status', 'templateId',
+        'metadata', 'customer', 'generalInfo', 'turbine', 'gearbox',
+        'lubrication', 'technicalMatrix', 'customInspections', 'summary',
+        'signatures', 'photos', 'reportData', 'auditMetadata',
+        'createdByUid', 'createdByName', 'updatedByUid', 'updatedByName',
+        'createdAt', 'updatedAt', 'releasedAt', 'expiresAt',
+        'isDeleted', 'isShared', 'visibility'
+      ];
+    }
+
+    function isValidReport(data) {
+      return hasRequiredFields(['reportId', 'documentNumber', 'status', 'createdByUid', 'auditMetadata', 'isDeleted', 'photos', 'reportData']) &&
+             data.reportId is string && data.reportId.size() > 0 && data.reportId.size() <= 128 &&
+             data.documentNumber is string && data.documentNumber.size() > 0 && data.documentNumber.size() <= 64 &&
+             data.status is string && data.status in ['Draft', 'In Progress', 'Submitted', 'Approved', 'Released'] &&
+             data.createdByUid is string && data.createdByUid.size() > 0 && data.createdByUid.size() <= 128 &&
+             data.auditMetadata is map &&
+             data.auditMetadata.size() <= 20 &&
+             'createdByUid' in data.auditMetadata &&
+             data.auditMetadata.createdByUid is string &&
+             data.auditMetadata.createdByUid.size() > 0 &&
+             data.auditMetadata.createdByUid.size() <= 128 &&
+             data.isDeleted is bool &&
+             data.photos is list && data.photos.size() <= 500 &&
+             data.reportData is map && data.reportData.size() <= 100 &&
+             (!('edition' in data) || (data.edition is string && data.edition.size() <= 16)) &&
+             (!('templateId' in data) || (data.templateId is string && data.templateId.size() <= 128)) &&
+             (!('metadata' in data) || (data.metadata is map && data.metadata.size() <= 50)) &&
+             (!('customer' in data) || (data.customer is map && data.customer.size() <= 30)) &&
+             (!('generalInfo' in data) || (data.generalInfo is map && data.generalInfo.size() <= 50)) &&
+             (!('turbine' in data) || (data.turbine is map && data.turbine.size() <= 50)) &&
+             (!('gearbox' in data) || (data.gearbox is map && data.gearbox.size() <= 50)) &&
+             (!('lubrication' in data) || (data.lubrication is map && data.lubrication.size() <= 50)) &&
+             (!('technicalMatrix' in data) || (data.technicalMatrix is map && data.technicalMatrix.size() <= 30)) &&
+             (!('customInspections' in data) || (data.customInspections is list && data.customInspections.size() <= 200)) &&
+             (!('summary' in data) || (data.summary is map && data.summary.size() <= 30)) &&
+             (!('signatures' in data) || (data.signatures is map && data.signatures.size() <= 20)) &&
+             (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 200)) &&
+             (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128)) &&
+             (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 200)) &&
+             (!('createdAt' in data) || isValidTimestampOrDateString(data.createdAt)) &&
+             (!('updatedAt' in data) || isValidTimestampOrDateString(data.updatedAt)) &&
+             (!('releasedAt' in data) || data.releasedAt == null || isValidTimestampOrDateString(data.releasedAt)) &&
+             (!('expiresAt' in data) || data.expiresAt == null || isValidTimestampOrDateString(data.expiresAt)) &&
+             (!('isShared' in data) || data.isShared is bool) &&
+             (!('visibility' in data) || (data.visibility is string && data.visibility in ['private', 'team'])) &&
+             // Ensure private drafts are never marked shared/team
+             (!(data.status in ['Draft', 'In Progress']) ||
+               ((!('isShared' in data) || data.isShared == false) &&
+                (!('visibility' in data) || data.visibility == 'private'))) &&
+             // Ensure Released reports are marked shared/team
+             (data.status != 'Released' ||
+               ((!('isShared' in data) || data.isShared == true) &&
+                (!('visibility' in data) || data.visibility == 'team')));
     }
 
     // ------------------------------------------
     // USER PROFILES: users/{userId}
     // ------------------------------------------
     match /users/{userId} {
-      allow read: if isAuthenticated();
-      allow create: if isOwner(userId) || isAdmin();
-      allow update: if (isOwner(userId) && (
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'uid', 'createdAt', 'status']) || isAdmin()
-      )) || isAdmin();
-      allow delete: if isAdmin();
+      // Only the profile owner or an admin can read user profiles (protects PII/email)
+      allow read: if isOwner(userId) || isAdmin();
+
+      // Non-admin self-registration can only create an active 'engineer' profile; admins can create any role
+      allow create: if isAuthenticated() &&
+                    hasOnlyAllowedFields(allowedUserFields()) &&
+                    hasRequiredFields(['uid', 'email', 'role', 'status']) &&
+                    isValidUser(request.resource.data, userId) && (
+                      (isOwner(userId) &&
+                       request.resource.data.role == 'engineer' &&
+                       request.resource.data.status == 'active') ||
+                      isAdmin()
+                    );
+
+      // Owners can update non-privileged fields on their profile; only admins can modify role or status
+      allow update: if isAuthenticated() &&
+                    request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowedUserFields()) &&
+                    isValidUser(request.resource.data, userId) && (
+                      (isOwner(userId) &&
+                       !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'uid', 'createdAt', 'status']) &&
+                       request.resource.data.role == resource.data.role) ||
+                      (isAdmin() &&
+                       request.resource.data.uid == resource.data.uid &&
+                       (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt))
+                    );
+
+      allow delete: if isAdmin() && request.auth.uid != userId;
     }
 
     // ------------------------------------------
     // GLOBAL ATOMIC COUNTERS: counters/{counterId}
     // ------------------------------------------
     match /counters/{counterId} {
-      allow read, write: if isAuthenticated();
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+                    counterId == 'twt_reports' &&
+                    isValidCounter(request.resource.data);
+      allow update: if isAuthenticated() &&
+                    counterId == 'twt_reports' &&
+                    isValidCounter(request.resource.data) &&
+                    request.resource.data.lastNumber > resource.data.lastNumber;
+      allow delete: if false;
     }
 
     // ------------------------------------------
     // REPORTS COLLECTION: reports/{reportId}
     // ------------------------------------------
     match /reports/{reportId} {
-      // Helper for creator verification
+      // Creator check against existing resource
       function isReportCreator() {
-        return (resource.data.createdByUid == request.auth.uid) ||
-               ('auditMetadata' in resource.data && resource.data.auditMetadata.createdByUid == request.auth.uid);
+        return resource.data.createdByUid == request.auth.uid ||
+               ('auditMetadata' in resource.data &&
+                resource.data.auditMetadata is map &&
+                'createdByUid' in resource.data.auditMetadata &&
+                resource.data.auditMetadata.createdByUid == request.auth.uid);
       }
 
-      // READ: 
-      // - Admins and Reviewers can read all reports
-      // - Engineers can read their own reports or team shared/released reports
+      // Immutable ownership & identity fields on update
+      function reportImmutableFieldsUnchanged() {
+        return request.resource.data.createdByUid == resource.data.createdByUid &&
+               (!('auditMetadata' in resource.data) ||
+                !(resource.data.auditMetadata is map) ||
+                !('createdByUid' in resource.data.auditMetadata) ||
+                request.resource.data.auditMetadata.createdByUid == resource.data.auditMetadata.createdByUid) &&
+               (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
+               (!('reportId' in resource.data) || request.resource.data.reportId == resource.data.reportId);
+      }
+
+      // Non-creator reviewer/admin update target check (excludes private drafts of other users)
+      function isExistingReportReviewable() {
+        return resource.data.status == 'Released' ||
+               resource.data.status == 'Submitted' ||
+               (resource.data.status != 'Draft' &&
+                resource.data.status != 'In Progress' &&
+                (resource.data.isShared == true || resource.data.visibility == 'team'));
+      }
+
+      // READ:
+      // - Private drafts (status != 'Released') are strictly private to their creator
+      // - Released reports (status == 'Released') are readable by authenticated team/reviewers/admins
+      //   (matches firebase-service.js queries: where('createdByUid', '==', uid) & where('status', '==', 'Released'))
       allow read: if isAuthenticated() && (
-        isReviewer() || 
-        isReportCreator() || 
-        resource.data.isShared == true || 
-        resource.data.status == 'Released' ||
-        resource.data.visibility == 'team'
-      );
-
-      // CREATE: 
-      // - Authenticated users creating their own report with valid ownership fields
-      allow create: if isAuthenticated() && 
-        (
-          request.resource.data.createdByUid == request.auth.uid ||
-          ('auditMetadata' in request.resource.data && request.resource.data.auditMetadata.createdByUid == request.auth.uid)
-        ) &&
-        request.resource.data.isDeleted == false;
-
-      // UPDATE: 
-      // 1. Creator can update their report
-      // 2. Reviewer or Admin can review/approve/release any report
-      allow update: if isAuthenticated() && (
         isReportCreator() ||
-        isReviewer() ||
-        isAdmin()
+        resource.data.status == 'Released'
       );
+
+      // CREATE:
+      // - Only authenticated users creating their own report (both createdByUid & auditMetadata.createdByUid match)
+      // - isDeleted must be false
+      // - Cannot create directly as 'Released' unless reviewer or admin
+      allow create: if isAuthenticated() &&
+                    hasOnlyAllowedFields(allowedReportFields()) &&
+                    isValidReport(request.resource.data) &&
+                    request.resource.data.createdByUid == request.auth.uid &&
+                    request.resource.data.auditMetadata.createdByUid == request.auth.uid &&
+                    request.resource.data.isDeleted == false &&
+                    (request.resource.data.status != 'Released' || isReviewer() || isAdmin());
+
+      // UPDATE:
+      // - Creator can update their own report without altering creator/immutable fields
+      // - Reviewers/Admins can update/approve Released or explicitly submitted/shared reports,
+      //   NEVER private drafts of other users
+      allow update: if isAuthenticated() &&
+                    request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowedReportFields()) &&
+                    isValidReport(request.resource.data) &&
+                    reportImmutableFieldsUnchanged() && (
+                      isReportCreator() ||
+                      ((isReviewer() || isAdmin()) && isExistingReportReviewable())
+                    );
 
       // DELETE:
+      // - Only creator can delete their own draft
+      // - Released reports can only be deleted by creator or admin
+      // - Never allow any non-creator (even admin/reviewer) to delete another user's private draft
       allow delete: if isAuthenticated() && (
-        isReportCreator() || 
-        isReviewer() || 
-        isAdmin() ||
-        resource.data.createdByUid == request.auth.uid ||
-        resource.data.isShared == true ||
-        resource.data.visibility == 'team'
+        isReportCreator() ||
+        (resource.data.status == 'Released' && isAdmin())
       );
+    }
+
+    // Default deny for any unmatched collections/documents
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

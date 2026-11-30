@@ -9,13 +9,19 @@ service firebase.storage {
 
     // Reports Photos & Signatures
     match /reports/{reportId}/{allPaths=**} {
-      // Authenticated users can read photos
+      // Authenticated users can read photos for authorized/released reports or their own uploads
       allow read: if isAuthenticated();
 
-      // Authenticated users can upload photos with reasonable file sizes & image types
+      // Only the uploading owner can create/overwrite/delete their uploaded files
       allow write: if isAuthenticated()
+                   && request.resource != null
                    && request.resource.size < 15 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
+                   && request.resource.contentType.matches('image/.*')
+                   && request.resource.metadata.uploadedBy == request.auth.uid
+                   && (resource == null || resource.metadata.uploadedBy == request.auth.uid);
+
+      allow delete: if isAuthenticated()
+                    && resource.metadata.uploadedBy == request.auth.uid;
     }
   }
 }

@@ -85,6 +85,7 @@ class ThendralReportStore {
         customerName: reportRecord.customerName || gen.customerName || reportRecord.customer || '',
         siteName: reportRecord.siteName || gen.siteName || '',
         status: status,
+        createdByUid: reportRecord.createdByUid || rawData.createdByUid || '',
         createdAt: reportRecord.createdAt || now,
         updatedAt: now,
         releasedAt: releasedAt,
@@ -234,9 +235,11 @@ class DashboardApp {
         setTimeout(() => this.showToast(`Notice: ${pruned} expired report(s) (>30 days) were automatically removed.`), 1500);
       }
 
-      await this.loadInitialData();
-      this.renderWorkspace();
-      this.renderPreview();
+      if (typeof firebaseService === 'undefined') {
+        await this.loadInitialData();
+        this.renderWorkspace();
+        this.renderPreview();
+      }
       this.attachGlobalListeners();
       this.updateSectionIndicators();
       this.setupFirebaseIntegration();
@@ -265,10 +268,20 @@ class DashboardApp {
     const submitBtn = document.getElementById('btn-login-submit');
 
     if (user) {
+      const isNewUserSession = this._loadedDraftUid !== user.uid;
+      if (this._activeAuthUid && this._activeAuthUid !== user.uid) {
+        clearTimeout(this.saveTimeout);
+        this.currentData = null;
+        this.currentReportId = null;
+        this._loadedDraftUid = null;
+        this._activeDraftLoadPromise = null;
+      }
+      this._signingOut = false;
+      this._activeAuthUid = user.uid;
       this.isAuthenticated = true;
       this.currentUser = user;
 
-      const role = (profile?.role || window.firebaseService?.userProfile?.role || 'admin').toLowerCase();
+      const role = (profile?.role || window.firebaseService?.userProfile?.role || 'engineer').toLowerCase();
       const status = (profile?.status || window.firebaseService?.userProfile?.status || 'active').toLowerCase();
 
       this.userProfile = profile || {
@@ -380,20 +393,35 @@ class DashboardApp {
         `;
       }
 
-      // Load user-scoped persistent active draft from Cloud Firestore / Local Cache
-      await this.loadUserScopedActiveDraft(user.uid);
+      // Load user-scoped persistent active draft once per authenticated user session
+      if (this._loadedDraftUid !== user.uid) {
+        if (!this._activeDraftLoadPromise) {
+          this._activeDraftLoadPromise = this.loadUserScopedActiveDraft(user.uid)
+            .then(() => {
+              this._loadedDraftUid = user.uid;
+            })
+            .finally(() => {
+              this._activeDraftLoadPromise = null;
+            });
+        }
+        await this._activeDraftLoadPromise;
 
-      this.updateCloudSyncBadge('synced');
+        this.updateCloudSyncBadge('synced');
 
-      // Restore active workspace section across refresh
-      const savedSection = sessionStorage.getItem('thendral_active_section');
-      const targetSection = (savedSection && savedSection !== 'step-dashboard' && (savedSection !== 'step-users' || role === 'admin')) 
-        ? savedSection 
-        : 'step-report-asset';
-      this.switchSection(targetSection);
+        // Restore active workspace section across refresh
+        const savedSection = sessionStorage.getItem('thendral_active_section');
+        const targetSection = (savedSection && savedSection !== 'step-dashboard' && (savedSection !== 'step-users' || role === 'admin')) 
+          ? savedSection 
+          : 'step-report-asset';
+        this.switchSection(targetSection);
 
-      console.log('[AUTH_10_LOGIN_COMPLETE] Workspace successfully initialized on section:', targetSection);
+        console.log('[AUTH_10_LOGIN_COMPLETE] Workspace successfully initialized on section:', targetSection);
+      }
     } else {
+      clearTimeout(this.saveTimeout);
+      this._activeAuthUid = null;
+      this._loadedDraftUid = null;
+      this._activeDraftLoadPromise = null;
       this.isAuthenticated = false;
       this.currentUser = null;
       this.userProfile = null;
@@ -687,33 +715,32 @@ class DashboardApp {
     console.log(`[DRAFT_01_USER_QUERY] Querying persistent active draft for UID: ${uid}`);
     let loadedData = null;
     let loadedId = null;
+    let cloudDraft = null;
 
     // 1. Query Cloud Firestore for user's latest in-progress draft
     if (window.firebaseService && window.firebaseService.isOnline && typeof window.firebaseService.getUserLatestDraftFromCloud === 'function') {
       try {
-        const cloudDraft = await window.firebaseService.getUserLatestDraftFromCloud(uid);
+        cloudDraft = await window.firebaseService.getUserLatestDraftFromCloud(uid);
         if (cloudDraft && (cloudDraft.reportData || cloudDraft.data)) {
           loadedId = cloudDraft.id || cloudDraft.reportId;
           loadedData = cloudDraft.reportData || cloudDraft.data;
           console.log(`[DRAFT_02_FIRESTORE_RESTORE] Restored draft ${loadedId} from Firestore for UID: ${uid}`);
 
-          // Re-hydrate any stripped photo URLs from local ReportDB if available
+          // Re-hydrate any stripped photo URLs from local ReportDB if available (strictly matching reportId & UID)
           try {
             const localRecord = await ReportDB.getReportById(loadedId);
-            const localData = localRecord?.reportData || localRecord?.data;
+            const localData = (localRecord && localRecord.createdByUid === uid) ? (localRecord.reportData || localRecord.data) : null;
             if (localData && Array.isArray(localData.photos) && Array.isArray(loadedData.photos)) {
               const localUrlMap = new Map();
               localData.photos.forEach(p => {
                 if (p && p.url && p.url.trim().length > 0) {
                   if (p.id) localUrlMap.set(p.id, p.url);
                   if (p.photoId) localUrlMap.set(p.photoId, p.url);
-                  if (p.slotId) localUrlMap.set(p.slotId, p.url);
-                  if (p.inspectionItemId) localUrlMap.set(p.inspectionItemId, p.url);
                 }
               });
               loadedData.photos.forEach(p => {
                 if (!p.url || p.url.trim().length === 0) {
-                  const restored = localUrlMap.get(p.photoId) || localUrlMap.get(p.id) || localUrlMap.get(p.slotId) || localUrlMap.get(p.inspectionItemId);
+                  const restored = localUrlMap.get(p.photoId) || localUrlMap.get(p.id);
                   if (restored) p.url = restored;
                 }
               });
@@ -725,12 +752,12 @@ class DashboardApp {
       }
     }
 
-    // 2. Fallback to user-scoped localStorage draft cache
+    // 2. Fallback to strictly user-scoped localStorage / IndexedDB draft cache
     if (!loadedData) {
       const userCachedId = localStorage.getItem(`thendral_active_report_id_${uid}`);
       if (userCachedId) {
         const record = await ReportDB.getReportById(userCachedId);
-        if (record && (record.reportData || record.data) && (record.createdByUid === uid || !record.createdByUid)) {
+        if (record && (record.reportData || record.data) && record.createdByUid === uid) {
           loadedId = record.id;
           loadedData = record.reportData || record.data;
           console.log(`[DRAFT_03_LOCAL_CACHE_RESTORE] Restored draft from user-scoped IndexedDB: ${loadedId}`);
@@ -741,7 +768,7 @@ class DashboardApp {
         if (userDraftJson) {
           try {
             const parsed = JSON.parse(userDraftJson);
-            if (parsed && (parsed.createdByUid === uid || !parsed.createdByUid)) {
+            if (parsed && parsed.createdByUid === uid) {
               loadedData = parsed;
               loadedId = parsed.meta?.reportId || `rep_${Date.now()}`;
               console.log(`[DRAFT_04_LOCAL_JSON_RESTORE] Restored draft from user-scoped localStorage for UID: ${uid}`);
@@ -751,12 +778,21 @@ class DashboardApp {
       }
     }
 
-    // 3. If no draft exists for this user, generate a pristine clean blank report
+    // 3. If no draft exists for this user, generate a pristine clean blank report with global atomic number
     if (!loadedData) {
       console.log(`[DRAFT_05_CLEAN_INIT] Initializing fresh clean blank report for UID: ${uid}`);
       loadedData = JSON.parse(JSON.stringify(SAMPLE_REPORTS.clean_blank_report));
-      const allReps = await ReportDB.getAllReports();
-      const newDocNo = ReportIdManager.generateDocumentNumber(new Date(), allReps);
+
+      let newDocNo = null;
+      try {
+        if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
+          newDocNo = await window.firebaseService.getNextGlobalReportNumber();
+        }
+      } catch (e) {}
+      if (!newDocNo) {
+        const allReps = await ReportDB.getAllReports();
+        newDocNo = ReportIdManager.generateDocumentNumber(new Date(), allReps);
+      }
       const newReportId = ReportIdManager.generateInternalReportId();
 
       if (!loadedData.meta) loadedData.meta = {};
@@ -796,24 +832,28 @@ class DashboardApp {
     this.currentReportId = loadedId;
     this.currentData = loadedData;
 
-    // 5. Merge any locally cached photo blobs from PhotoDB
+    // 5. Merge any locally cached photo blobs from PhotoDB (strictly scoped by photoId or same reportId + UID)
     try {
       const localPhotos = await PhotoDB.getAllPhotos();
       if (Array.isArray(localPhotos) && localPhotos.length > 0) {
-        const localMap = new Map();
+        const byIdMap = new Map();
+        const byReportSlotMap = new Map();
         localPhotos.forEach(p => {
-          if (p && p.url && p.url.trim().length > 0) {
-            if (p.id) localMap.set(p.id, p);
-            if (p.photoId) localMap.set(p.photoId, p);
-            if (p.slotId) localMap.set(p.slotId, p);
-            if (p.inspectionItemId) localMap.set(p.inspectionItemId, p);
+          if (p && p.url && p.url.trim().length > 0 && (!p.createdByUid || p.createdByUid === uid)) {
+            if (p.id) byIdMap.set(p.id, p);
+            if (p.photoId) byIdMap.set(p.photoId, p);
+            if (p.reportId === this.currentReportId) {
+              if (p.slotId) byReportSlotMap.set(p.slotId, p);
+              if (p.inspectionItemId) byReportSlotMap.set(p.inspectionItemId, p);
+            }
           }
         });
         (this.currentData.photos || []).forEach(p => {
           if (!p.url || p.url.trim().length === 0) {
-            const cached = localMap.get(p.photoId) || localMap.get(p.id) || localMap.get(p.slotId) || localMap.get(p.inspectionItemId);
+            const cached = byIdMap.get(p.photoId) || byIdMap.get(p.id) || byReportSlotMap.get(p.slotId) || byReportSlotMap.get(p.inspectionItemId);
             if (cached && cached.url) {
               p.url = cached.url;
+              if (cached.cloudUrl && !p.cloudUrl) p.cloudUrl = cached.cloudUrl;
               if (cached.caption && (!p.caption || p.caption.trim() === '')) {
                 p.caption = cached.caption;
               }
@@ -832,15 +872,25 @@ class DashboardApp {
           if (p && p.url && p.url.trim().length > 0) {
             const pId = p.photoId || p.id || p.slotId || p.inspectionItemId;
             if (pId) {
-              await PhotoDB.savePhoto({ id: pId, photoId: pId, ...p });
+              await PhotoDB.savePhoto({ id: pId, photoId: pId, reportId: this.currentReportId, createdByUid: uid, ...p });
             }
           }
         }
       }
     } catch (e) {}
 
-    // 6. Cache user-scoped lightweight keys (omitting heavy base64 payloads)
+    // 6. Cache user-scoped lightweight keys and save initial local record so refresh preserves exact doc number
     this.saveDraftToLocalStorage(this.currentData, uid);
+    try {
+      await ReportDB.saveReport({
+        id: this.currentReportId,
+        reportId: this.currentReportId,
+        documentNumber: docNo,
+        status: loadedData.meta.status || 'Draft',
+        createdByUid: uid,
+        reportData: this.currentData
+      });
+    } catch (e) {}
 
     ThendralReportStore.sanitizeReportData(this.currentData);
     PhotoManager.populateSamplePhotos(this.currentData);
@@ -971,51 +1021,57 @@ class DashboardApp {
       }
       const json = JSON.stringify(draft);
       if (uid) {
+        // Strictly scope drafts to the authenticated user's UID (never share global keys across users)
         localStorage.setItem(`thendral_active_report_id_${uid}`, this.currentReportId);
         localStorage.setItem(`thendral_report_draft_${uid}`, json);
+      } else {
+        localStorage.setItem('thendral_active_report_id', this.currentReportId);
+        localStorage.setItem('thendral_report_draft', json);
       }
-      localStorage.setItem('thendral_active_report_id', this.currentReportId);
-      localStorage.setItem('thendral_report_draft', json);
     } catch (quotaErr) {
       console.warn('localStorage draft cache quota warning:', quotaErr);
     }
   }
 
-  async syncActiveReportToDB(status = null) {
+  async syncActiveReportToDB(status = null, options = {}) {
     if (!this.currentData) return { localSaved: false, cloudSynced: false };
 
     // Serialize overlapping save calls so rapid autosaves / manual saves never race
     if (this._activeSyncPromise) {
       this._pendingSyncRequested = true;
       if (status !== null) this._pendingSyncStatus = status;
+      if (options.waitForPhotos === true) this._pendingSyncWaitForPhotos = true;
       return this._activeSyncPromise;
     }
 
-    const runSync = async (syncStatus) => {
+    const runSync = async (syncStatus, syncOptions = {}) => {
       const meta = this.currentData.meta || {};
       const turb = this.currentData.turbine || {};
       const gen = this.currentData.generalInfo || {};
       const uid = this.currentUser?.uid || this.currentData.createdByUid;
 
-      // A. Re-hydrate any empty URLs from PhotoDB if necessary
+      // A. Re-hydrate any empty URLs from PhotoDB if necessary (scoped by photoId or same reportId)
       const hasEmptyPhotoUrls = Array.isArray(this.currentData.photos) && this.currentData.photos.some(p => !p.url || p.url.trim().length === 0);
       if (hasEmptyPhotoUrls) {
         try {
           const cachedPhotos = await PhotoDB.getAllPhotos();
           if (Array.isArray(cachedPhotos) && cachedPhotos.length > 0) {
-            const photoMap = new Map();
+            const byIdMap = new Map();
+            const byReportSlotMap = new Map();
             cachedPhotos.forEach(p => {
               const bestUrl = (p && p.url && p.url.trim().length > 0) ? p.url : (p && p.cloudUrl ? p.cloudUrl : '');
-              if (bestUrl) {
-                if (p.id) photoMap.set(p.id, bestUrl);
-                if (p.photoId) photoMap.set(p.photoId, bestUrl);
-                if (p.slotId) photoMap.set(p.slotId, bestUrl);
-                if (p.inspectionItemId) photoMap.set(p.inspectionItemId, bestUrl);
+              if (bestUrl && (!p.createdByUid || !uid || p.createdByUid === uid)) {
+                if (p.id) byIdMap.set(p.id, bestUrl);
+                if (p.photoId) byIdMap.set(p.photoId, bestUrl);
+                if (p.reportId === this.currentReportId) {
+                  if (p.slotId) byReportSlotMap.set(p.slotId, bestUrl);
+                  if (p.inspectionItemId) byReportSlotMap.set(p.inspectionItemId, bestUrl);
+                }
               }
             });
             this.currentData.photos.forEach(p => {
               if (!p.url || p.url.trim().length === 0) {
-                const cachedUrl = photoMap.get(p.photoId) || photoMap.get(p.id) || photoMap.get(p.slotId) || photoMap.get(p.inspectionItemId);
+                const cachedUrl = byIdMap.get(p.photoId) || byIdMap.get(p.id) || byReportSlotMap.get(p.slotId) || byReportSlotMap.get(p.inspectionItemId);
                 if (cachedUrl) p.url = cachedUrl;
               }
             });
@@ -1036,6 +1092,7 @@ class DashboardApp {
                   ...p,
                   id: pId,
                   photoId: pId,
+                  createdByUid: uid || p.createdByUid || '',
                   reportId: this.currentReportId || meta.reportId || 'TWS-REP'
                 };
                 await PhotoDB.savePhoto(photoRecord);
@@ -1067,35 +1124,48 @@ class DashboardApp {
         reportData: this.currentData
       };
 
-      // 1. Always save to local IndexedDB fallback and user-scoped storage
+      // 1. Always preserve data locally in IndexedDB and user-scoped localStorage
       await ReportDB.saveReport(record);
       this.saveDraftToLocalStorage(this.currentData, uid);
 
-      let cloudSynced = false;
-      // 2. Cloud Firestore Sync (if user is authenticated)
-      if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
+      // 2. Cloud Firestore Sync (canonical source of truth when authenticated)
+      if (window.firebaseService && window.firebaseService.currentUser) {
+        if (!window.firebaseService.isOnline) {
+          this.updateCloudSyncBadge('offline');
+          this.updateReportsCountBadge();
+          return { localSaved: true, cloudSynced: false, error: 'Offline — no network connection' };
+        }
         try {
           this.updateCloudSyncBadge('syncing');
-          await window.firebaseService.saveReportToCloud(record);
+          await window.firebaseService.saveReportToCloud(record, { waitForPhotos: syncOptions.waitForPhotos !== false });
+          // Re-persist updated cloudUrl / uploadStatus metadata locally
+          await ReportDB.saveReport(record);
+          this.saveDraftToLocalStorage(this.currentData, uid);
           this.updateCloudSyncBadge('synced');
-          cloudSynced = true;
+          this.updateReportsCountBadge();
+          const failedPhotos = (this.currentData.photos || []).filter(p => p && p.uploadStatus === 'failed').length;
+          return { localSaved: true, cloudSynced: true, failedPhotos };
         } catch (err) {
-          console.warn('Cloud Firestore sync notice (saved to local IndexedDB):', err);
+          console.error('[CLOUD_SAVE_ERROR] Firestore save failed (data preserved locally):', err);
           this.updateCloudSyncBadge('offline');
+          this.updateReportsCountBadge();
+          return { localSaved: true, cloudSynced: false, error: err.message || 'Firestore write failed' };
         }
       }
 
       this.updateReportsCountBadge();
-      return { localSaved: true, cloudSynced };
+      return { localSaved: true, cloudSynced: false, localOnly: true };
     };
 
     this._activeSyncPromise = (async () => {
-      let result = await runSync(status);
+      let result = await runSync(status, options);
       while (this._pendingSyncRequested) {
         const nextStatus = this._pendingSyncStatus ?? status;
+        const nextWait = this._pendingSyncWaitForPhotos ? { waitForPhotos: true } : options;
         this._pendingSyncRequested = false;
         this._pendingSyncStatus = null;
-        result = await runSync(nextStatus);
+        this._pendingSyncWaitForPhotos = false;
+        result = await runSync(nextStatus, nextWait);
       }
       return result;
     })();
@@ -1106,6 +1176,7 @@ class DashboardApp {
       this._activeSyncPromise = null;
       this._pendingSyncRequested = false;
       this._pendingSyncStatus = null;
+      this._pendingSyncWaitForPhotos = false;
     }
   }
 
@@ -1148,38 +1219,56 @@ class DashboardApp {
     this.closeSaveModal();
     this.setSaveStatus('saving');
     this.syncFormToCurrentData();
+
+    const saveBtns = [document.getElementById('btn-header-save'), document.getElementById('btn-save-modal-confirm')].filter(Boolean);
+    saveBtns.forEach(b => { b.disabled = true; });
+
     try {
-      const result = await this.syncActiveReportToDB();
+      const result = await this.syncActiveReportToDB(null, { waitForPhotos: true });
+      const isAuthUser = !!(window.firebaseService && window.firebaseService.currentUser);
+
+      if (isAuthUser && (!result || !result.cloudSynced)) {
+        this.setSaveStatus('error');
+        this.showToast(`⚠️ Save failed: ${(result && result.error) || 'Cloud Firestore write failed'}. Data preserved locally — click Save to retry.`);
+        return;
+      }
+
       this.setSaveStatus('saved');
       this.renderPreview();
       if (this.currentSection === 'step-history') {
         this.renderHistorySection();
       }
-      if (result && result.cloudSynced) {
-        this.showToast('✓ Report successfully saved to Cloud Firestore & Local Storage.');
+      if (result && result.failedPhotos > 0) {
+        this.showToast(`✓ Draft saved to Firestore (${result.failedPhotos} photo(s) failed Cloud Storage upload and remain locally — click Save to retry).`);
+      } else if (result && result.cloudSynced) {
+        this.showToast('✓ Draft Saved to Cloud Firestore & Local Storage.');
       } else {
-        this.showToast('✓ Report saved locally (Cloud sync pending/offline).');
+        this.showToast('✓ Draft Saved to Local Storage.');
       }
     } catch (err) {
       console.error('[REPORT_SAVE_ERROR]', err);
-      this.setSaveStatus('unsaved');
-      this.showToast(`⚠️ Save Notice: ${err.message || 'Saved to Local Storage'}`);
+      this.setSaveStatus('error');
+      this.showToast(`⚠️ Save failed: ${err.message || 'Please retry'}. Unsaved changes preserved locally.`);
+    } finally {
+      saveBtns.forEach(b => { b.disabled = false; });
     }
   }
 
   async updateReportsCountBadge() {
+    if (this._signingOut) return;
     let count = 0;
-    if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
+    const uid = this.currentUser?.uid || window.firebaseService?.currentUser?.uid;
+    if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline && this.isAuthenticated) {
       try {
         const cloudReports = await window.firebaseService.getAllReportsFromCloud();
         count = cloudReports.length;
       } catch (e) {
         const local = await ReportDB.getAllReports();
-        count = local.length;
+        count = local.filter(r => !uid || r.createdByUid === uid || r.status === 'Released').length;
       }
     } else {
       const local = await ReportDB.getAllReports();
-      count = local.length;
+      count = local.filter(r => !uid || r.createdByUid === uid || r.status === 'Released').length;
     }
 
     const countEl = document.getElementById('header-reports-count');
@@ -1611,6 +1700,7 @@ class DashboardApp {
     let reports = [];
     let isCloudActive = false;
 
+    const uid = this.currentUser?.uid || window.firebaseService?.currentUser?.uid;
     // 2. Fetch from Cloud Firestore if authenticated & online (Single Source of Truth)
     if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
       try {
@@ -1619,10 +1709,12 @@ class DashboardApp {
         isCloudActive = true;
       } catch (err) {
         console.warn('Cloud reports query error, fallback to local storage:', err);
-        reports = await ReportDB.getAllReports();
+        const allLocal = await ReportDB.getAllReports();
+        reports = allLocal.filter(r => !uid || r.createdByUid === uid || r.status === 'Released');
       }
     } else {
-      reports = await ReportDB.getAllReports();
+      const allLocal = await ReportDB.getAllReports();
+      reports = allLocal.filter(r => !uid || r.createdByUid === uid || r.status === 'Released');
     }
 
     // Update history sidebar badge
@@ -1896,24 +1988,29 @@ class DashboardApp {
     // Restore photo mapping and ensure all photos have unique IDs
     PhotoManager.populateSamplePhotos(this.currentData);
 
-    // Merge any locally cached photo data from PhotoDB
+    // Merge any locally cached photo data from PhotoDB (strictly scoped by photoId or same reportId + UID)
     try {
+      const uid = this.currentUser?.uid || this.currentData.createdByUid;
       const localPhotos = await PhotoDB.getAllPhotos();
       if (Array.isArray(localPhotos) && localPhotos.length > 0) {
-        const localMap = new Map();
+        const byIdMap = new Map();
+        const byReportSlotMap = new Map();
         localPhotos.forEach(p => {
-          if (p && p.url && p.url.trim().length > 0) {
-            if (p.id) localMap.set(p.id, p);
-            if (p.photoId) localMap.set(p.photoId, p);
-            if (p.slotId) localMap.set(p.slotId, p);
-            if (p.inspectionItemId) localMap.set(p.inspectionItemId, p);
+          if (p && p.url && p.url.trim().length > 0 && (!p.createdByUid || !uid || p.createdByUid === uid)) {
+            if (p.id) byIdMap.set(p.id, p);
+            if (p.photoId) byIdMap.set(p.photoId, p);
+            if (p.reportId === this.currentReportId) {
+              if (p.slotId) byReportSlotMap.set(p.slotId, p);
+              if (p.inspectionItemId) byReportSlotMap.set(p.inspectionItemId, p);
+            }
           }
         });
         (this.currentData.photos || []).forEach(p => {
           if (!p.url || p.url.trim().length === 0) {
-            const cached = localMap.get(p.photoId) || localMap.get(p.id) || localMap.get(p.slotId) || localMap.get(p.inspectionItemId);
+            const cached = byIdMap.get(p.photoId) || byIdMap.get(p.id) || byReportSlotMap.get(p.slotId) || byReportSlotMap.get(p.inspectionItemId);
             if (cached && cached.url) {
               p.url = cached.url;
+              if (cached.cloudUrl && !p.cloudUrl) p.cloudUrl = cached.cloudUrl;
               if (cached.caption && (!p.caption || p.caption.trim() === '')) {
                 p.caption = cached.caption;
               }
@@ -1953,9 +2050,18 @@ class DashboardApp {
     const record = await this.getReportRecordAnywhere(reportId);
     if (!record) return;
 
-    const allReps = await ReportDB.getAllReports();
-    const newDocNo = ReportIdManager.generateDocumentNumber(new Date(), allReps);
+    let newDocNo = null;
+    try {
+      if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
+        newDocNo = await window.firebaseService.getNextGlobalReportNumber();
+      }
+    } catch (e) {}
+    if (!newDocNo) {
+      const allReps = await ReportDB.getAllReports();
+      newDocNo = ReportIdManager.generateDocumentNumber(new Date(), allReps);
+    }
     const newId = ReportIdManager.generateInternalReportId();
+    const uid = this.currentUser?.uid || window.firebaseService?.currentUser?.uid || '';
 
     const copyData = JSON.parse(JSON.stringify(record.reportData || record.data || record));
     if (!copyData.meta) copyData.meta = {};
@@ -1963,6 +2069,7 @@ class DashboardApp {
     copyData.meta.reportId = newId;
     copyData.meta.status = 'Draft';
     copyData.meta.edition = 'A';
+    copyData.createdByUid = uid;
 
     const turb = copyData.turbine || {};
     const gen = copyData.generalInfo || {};
@@ -1980,6 +2087,8 @@ class DashboardApp {
       siteName: gen.siteName || 'Bhuj',
       reportDate: copyData.meta.reportDate || this.getTodayDateFormatted(),
       status: 'Draft',
+      createdByUid: uid,
+      updatedByUid: uid,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       reportData: copyData
@@ -2234,6 +2343,7 @@ class DashboardApp {
   }
 
   async handleSignOut() {
+    this._signingOut = true;
     const logoutBtns = document.querySelectorAll('.btn-header-logout, #btn-header-logout');
     logoutBtns.forEach(b => {
       b.disabled = true;
@@ -2249,7 +2359,12 @@ class DashboardApp {
       document.documentElement.classList.remove('session-active', 'is-admin', 'is-engineer', 'is-reviewer');
       document.body.classList.remove('session-active', 'is-admin', 'is-engineer', 'is-reviewer');
 
-      // Clear in-memory active report and photo state
+      // Clear in-memory active report, timers, and photo state
+      clearTimeout(this.saveTimeout);
+      this._activeAuthUid = null;
+      this._loadedDraftUid = null;
+      this._activeDraftLoadPromise = null;
+      this.isAuthenticated = false;
       this.currentData = null;
       this.currentReportId = null;
       this.selectedPhotoId = null;
@@ -3412,25 +3527,32 @@ class DashboardApp {
       <div class="attached-photos-grid">
         ${photos.map(p => {
           const pointName = PhotoManager.getPhotoDisplayName(p, this.currentData.customSlots || []);
-          const group = PhotoManager.getPhotoCategoryGroup(p);
           const itemId = p.inspectionItemId || p.slotId || p.photoId;
+          const pId = p.photoId || p.id || itemId;
+          const safePointAttr = String(pointName || '').replace(/"/g, '&quot;');
+          const safePointJs = String(pointName || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+          const safeCaptionAttr = String(p.caption || '').replace(/"/g, '&quot;');
+          const safeCaptionJs = String(p.caption || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+          const safeSecJs = String(p.sectionId || 'custom').replace(/'/g, "\\'");
+          const safeItemJs = String(itemId || '').replace(/'/g, "\\'");
+          const safePidJs = String(pId || '').replace(/'/g, "\\'");
 
           return `
-          <div class="attached-photo-card">
+          <div class="attached-photo-card" data-photo-id="${pId}">
             <div class="photo-preview-box">
-              <img src="${p.url}" alt="${pointName}" onclick="app.openPreviewModalSingle('${p.url}')">
+              <img src="${p.url}" alt="${safePointAttr}" onclick="app.openPreviewModalSingle(this.src)">
             </div>
             <div class="photo-card-content">
               <div class="photo-card-title-row">
                 <div class="photo-card-name">${pointName}</div>
               </div>
-              <input type="text" class="photo-caption-input" value="${p.caption || ''}" oninput="app.updatePhotoCaption('${itemId}', this.value)" onchange="app.updatePhotoCaption('${itemId}', this.value)" placeholder="Enter observation / caption...">
+              <input type="text" class="photo-caption-input" value="${safeCaptionAttr}" oninput="app.updatePhotoCaption('${safePidJs}', this.value)" onchange="app.updatePhotoCaption('${safePidJs}', this.value)" placeholder="Enter observation / caption...">
             </div>
             <div class="photo-card-actions">
-              <button type="button" class="btn btn-outline btn-sm" onclick="app.openRowPhotoModal('${p.sectionId || 'custom'}', '${itemId}', '${pointName}', '${p.caption || ''}')">
+              <button type="button" class="btn btn-outline btn-sm" onclick="app.openEditPhotoModal('${safePidJs}', '${safeItemJs}', '${safePointJs}', '${safeCaptionJs}')">
                 📁 Replace
               </button>
-              <button type="button" class="btn btn-outline btn-sm btn-text-danger" onclick="app.clearRowPhoto('${itemId}')">
+              <button type="button" class="btn btn-outline btn-sm btn-text-danger" onclick="app.deletePhotoById('${safePidJs}')">
                 🗑️ Remove
               </button>
             </div>
@@ -3761,7 +3883,7 @@ class DashboardApp {
 
   updatePhotoCaption(itemId, newCaption) {
     if (this.currentData.photos) {
-      const photo = this.currentData.photos.find(p => p && (p.inspectionItemId === itemId || p.slotId === itemId || p.photoId === itemId));
+      const photo = this.currentData.photos.find(p => p && (p.photoId === itemId || p.id === itemId || p.inspectionItemId === itemId || p.slotId === itemId));
       if (photo) {
         photo.caption = newCaption;
         this.debouncedSaveAndRender(false);
@@ -4295,8 +4417,13 @@ class DashboardApp {
     this.saveTimeout = setTimeout(async () => {
       try {
         this.saveDraftToLocalStorage(this.currentData, this.currentUser?.uid);
-        await this.syncActiveReportToDB();
-        this.setSaveStatus('saved');
+        const result = await this.syncActiveReportToDB(null, { waitForPhotos: false });
+        const isAuthUser = !!(window.firebaseService && window.firebaseService.currentUser);
+        if (isAuthUser && (!result || !result.cloudSynced)) {
+          this.setSaveStatus('error');
+        } else {
+          this.setSaveStatus('saved');
+        }
 
         // CRITICAL MEMORY OPTIMIZATION: Only render preview if explicitly requested AND modal is active
         const modal = document.getElementById('report-modal');
@@ -4306,7 +4433,7 @@ class DashboardApp {
         }
       } catch (err) {
         console.warn('Auto-save notice:', err);
-        this.setSaveStatus('unsaved');
+        this.setSaveStatus('error');
       }
     }, 600);
   }
@@ -4321,10 +4448,10 @@ class DashboardApp {
       text.innerText = 'Saving...';
     } else if (status === 'unsaved' || status === 'error') {
       indicator.className = 'autosave-indicator saving';
-      text.innerText = 'Save Retry Needed';
+      text.innerText = 'Save Failed — Retry';
     } else {
       indicator.className = 'autosave-indicator saved';
-      text.innerText = 'Saved';
+      text.innerText = 'Draft Saved';
     }
   }
 
@@ -4391,10 +4518,17 @@ class DashboardApp {
     if (SAMPLE_REPORTS[templateId]) {
       let newDocNo = null;
       try {
-        const allReps = (typeof ReportDB !== 'undefined' && typeof ReportDB.getAllReports === 'function') ? await ReportDB.getAllReports() : [];
-        newDocNo = (typeof ReportIdManager !== 'undefined') ? ReportIdManager.generateDocumentNumber(new Date(), allReps) : `TWT-${Date.now().toString().slice(-5)}`;
-      } catch (e) {
-        newDocNo = `TWT-${Date.now().toString().slice(-5)}`;
+        if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
+          newDocNo = await window.firebaseService.getNextGlobalReportNumber();
+        }
+      } catch (e) {}
+      if (!newDocNo) {
+        try {
+          const allReps = (typeof ReportDB !== 'undefined' && typeof ReportDB.getAllReports === 'function') ? await ReportDB.getAllReports() : [];
+          newDocNo = (typeof ReportIdManager !== 'undefined') ? ReportIdManager.generateDocumentNumber(new Date(), allReps) : `TWT-${Date.now().toString().slice(-5)}`;
+        } catch (e) {
+          newDocNo = `TWT-${Date.now().toString().slice(-5)}`;
+        }
       }
       const newReportId = (typeof ReportIdManager !== 'undefined') ? ReportIdManager.generateInternalReportId() : `rep_${Date.now()}`;
       const todayFormatted = (typeof ReportIdManager !== 'undefined') ? ReportIdManager.formatDateDDMMYYYY(new Date()) : new Date().toLocaleDateString('en-GB');
@@ -4403,6 +4537,7 @@ class DashboardApp {
       if (!this.currentData.signatures) {
         this.currentData.signatures = { engineerSigUrl: '', reviewerSigUrl: '' };
       }
+      this.currentData.createdByUid = this.currentUser?.uid || '';
       this.currentData.meta.reportDocNo = newDocNo;
       this.currentData.meta.reportId = newReportId;
       this.currentData.meta.edition = 'A';
@@ -4416,7 +4551,7 @@ class DashboardApp {
       }
 
       this.currentReportId = newReportId;
-      await this.syncActiveReportToDB('In Progress');
+      await this.syncActiveReportToDB('Draft');
 
       this.saveDraftToLocalStorage(this.currentData, this.currentUser?.uid);
       this.closeTemplateModal();
@@ -4451,6 +4586,7 @@ class DashboardApp {
       const todayFormatted = (typeof ReportIdManager !== 'undefined') ? ReportIdManager.formatDateDDMMYYYY(new Date()) : new Date().toLocaleDateString('en-GB');
 
       this.currentData = JSON.parse(JSON.stringify(SAMPLE_REPORTS.clean_blank_report || SAMPLE_REPORTS.borescope_inspection_v110));
+      this.currentData.createdByUid = this.currentUser?.uid || '';
       this.currentData.photos = [];
       this.currentData.signatures = { engineerSigUrl: '', reviewerSigUrl: '' };
       this.currentData.meta.reportDocNo = newDocNo;

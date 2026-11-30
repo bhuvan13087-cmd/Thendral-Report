@@ -326,10 +326,17 @@ const PhotoManager = {
       ? (report.photos[existingIndex].photoId || report.photos[existingIndex].id) 
       : (photoMeta.photoId || photoMeta.id || 'p_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9));
 
+    const nextOrderIndex = (existingIndex >= 0 && typeof report.photos[existingIndex].orderIndex === 'number')
+      ? report.photos[existingIndex].orderIndex
+      : report.photos.reduce((maxIdx, p) => Math.max(maxIdx, (p && typeof p.orderIndex === 'number') ? p.orderIndex : -1), -1) + 1;
+
+    const isHttpUrl = typeof photoMeta.url === 'string' && photoMeta.url.startsWith('http');
+
     const normalizedRecord = {
       id: photoId,
       photoId: photoId,
-      reportId: (report.meta && (report.meta.reportId || report.meta.reportDocNo)) || 'TWS-REP',
+      reportId: photoMeta.reportId || (report.meta && (report.meta.reportId || report.meta.reportDocNo)) || 'TWS-REP',
+      createdByUid: photoMeta.createdByUid || report.createdByUid || '',
       sectionId: photoMeta.sectionId || 'general',
       inspectionItemId: itemId || '',
       slotId: photoMeta.slotId || itemId || '',
@@ -341,6 +348,10 @@ const PhotoManager = {
       caption: photoMeta.caption || '',
       timestamp: photoMeta.timestamp || new Date().toLocaleString('en-GB').replace(/,/g, ''),
       url: photoMeta.url,
+      cloudUrl: photoMeta.cloudUrl || (isHttpUrl ? photoMeta.url : ''),
+      uploadStatus: photoMeta.uploadStatus || (isHttpUrl ? 'uploaded' : 'pending'),
+      uploadProgress: typeof photoMeta.uploadProgress === 'number' ? photoMeta.uploadProgress : (isHttpUrl ? 100 : 0),
+      orderIndex: typeof photoMeta.orderIndex === 'number' ? photoMeta.orderIndex : nextOrderIndex,
       createdAt: (existingIndex >= 0 && report.photos[existingIndex].createdAt) ? report.photos[existingIndex].createdAt : (photoMeta.createdAt || new Date().toISOString())
     };
 
@@ -471,11 +482,15 @@ const PhotoManager = {
         return 2000;
       };
 
-      return getOrderIndex(a) - getOrderIndex(b);
+      const idxDiff = getOrderIndex(a) - getOrderIndex(b);
+      if (idxDiff !== 0) return idxDiff;
+      const ordA = (a && typeof a.orderIndex === 'number') ? a.orderIndex : 0;
+      const ordB = (b && typeof b.orderIndex === 'number') ? b.orderIndex : 0;
+      return ordA - ordB;
     });
   },
 
-  // Migration normalization: ensures all photos have photoId, id and proper labels
+  // Migration normalization: ensures all photos have photoId, id, orderIndex and proper labels
   populateSamplePhotos(report) {
     if (!report.photos) report.photos = [];
     report.photos.forEach((p, idx) => {
@@ -483,6 +498,7 @@ const PhotoManager = {
       if (!p.photoId) p.photoId = p.id;
       if (!p.inspectionItemId && p.slotId) p.inspectionItemId = p.slotId;
       if (!p.slotId && p.inspectionItemId) p.slotId = p.inspectionItemId;
+      if (typeof p.orderIndex !== 'number') p.orderIndex = idx;
       if (!p.label) p.label = this.getPhotoDisplayName(p, report.customSlots || []);
       if (!p.pointName) p.pointName = p.label;
     });
