@@ -1,0 +1,14 @@
+# Never upload secrets, build artifacts, or scratch scripts to Vercel
+.git/
+scratch/
+node_modules/
+THENDRAL_WIND_SERVICES_SERVICE_REPORT.html
+Thendral_Wind_Service_Report.html
+*.pdf
+*-firebase-adminsdk-*.json
+*adminsdk*.json
+service-account*.json
+*-service-account.json
+.env
+.env.*
+credentials/

@@ -25,6 +25,9 @@ function resolveServiceAccount() {
 
   if (inlineJson) {
     const parsed = JSON.parse(inlineJson);
+    if (parsed.private_key && typeof parsed.private_key === 'string') {
+      parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+    }
     if (parsed.project_id !== EXPECTED_PROJECT_ID) {
       throw new Error(`Service account project mismatch: expected ${EXPECTED_PROJECT_ID}`);
     }
@@ -88,6 +91,20 @@ function sendJson(res, statusCode, payload) {
 }
 
 function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
+  // Support Vercel / serverless runtimes that pre-parse req.body
+  if (req && req.body !== undefined) {
+    if (typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+      return Promise.resolve(req.body || {});
+    }
+    try {
+      const str = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : String(req.body);
+      const trimmed = str.trim();
+      return Promise.resolve(trimmed ? JSON.parse(trimmed) : {});
+    } catch (err) {
+      return Promise.reject(new Error('Invalid JSON request body'));
+    }
+  }
+
   return new Promise((resolve, reject) => {
     let total = 0;
     const chunks = [];

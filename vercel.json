@@ -5,6 +5,14 @@
   "cleanUrls": true,
   "routes": [
     {
+      "src": "/api/(.*)",
+      "dest": "/api/index.js?__api_route=$1"
+    },
+    {
+      "src": "/(server\\.js|firebase\\.json|firestore\\.rules|storage\\.rules|package\\.json|package-lock\\.json|build_standalone\\.py|vercel\\.json|scratch/.*)",
+      "dest": "/api/index.js?__api_route=__forbidden"
+    },
+    {
       "src": "/assets/(.*)",
       "headers": {
         "cache-control": "public, max-age=31536000, immutable"
