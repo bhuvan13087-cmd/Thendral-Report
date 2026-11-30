@@ -221,6 +221,7 @@ class DashboardApp {
         this.renderPreview();
       }
       this.attachGlobalListeners();
+      this.restoreSidebarState();
       this.updateSectionIndicators();
       this.setupFirebaseIntegration();
       this.updateReportsCountBadge();
@@ -351,6 +352,7 @@ class DashboardApp {
       // Transition from Login Landing Screen to Full Workspace
       if (landingScreen) landingScreen.style.display = 'none';
       if (workspaceLayout) workspaceLayout.style.display = 'flex';
+      try { document.body.style.overflow = ''; } catch (e) {}
 
       // Clear any landing hash from URL bar
       if (window.location.hash && window.location.hash.startsWith('#landing')) {
@@ -364,8 +366,17 @@ class DashboardApp {
         submitBtn.innerHTML = `<span>Sign In to Workspace</span> <span class="btn-arrow">→</span>`;
       }
 
+      const fullRoleLabel = role === 'admin' ? 'Administrator' : role === 'reviewer' ? 'Reviewer' : 'Engineer';
+      const avatarChar = (displayName || 'U').trim().charAt(0).toUpperCase();
+
+      const sideAvatar = document.getElementById('sidebar-user-avatar');
+      const sideName = document.getElementById('sidebar-user-name');
+      const sideRole = document.getElementById('sidebar-user-role');
+      if (sideAvatar) sideAvatar.textContent = avatarChar;
+      if (sideName) sideName.textContent = displayName;
+      if (sideRole) sideRole.textContent = fullRoleLabel;
+
       if (btnAuth) {
-        const avatarChar = (displayName || 'U').trim().charAt(0).toUpperCase();
         btnAuth.className = 'btn btn-outline btn-header-auth-user';
         btnAuth.innerHTML = `
           <span class="user-hdr-av">${avatarChar}</span>
@@ -1253,18 +1264,58 @@ class DashboardApp {
   // ==========================================
   // SECTION SWITCHING & NAVIGATION STEPPER
   // ==========================================
+  restoreSidebarState() {
+    const layout = document.getElementById('workspace-layout');
+    const toggleBtn = document.getElementById('sidebar-toggle-btn');
+    if (!layout) return;
+    let collapsed = false;
+    try {
+      collapsed = localStorage.getItem('thendral_sidebar_collapsed') === 'true';
+    } catch (e) {}
+    if (window.innerWidth > 768) {
+      layout.classList.toggle('sidebar-collapsed', collapsed);
+      if (toggleBtn) toggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    } else {
+      layout.classList.remove('sidebar-collapsed');
+      if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
+    }
+  }
+
   toggleSidebar() {
+    const layout = document.getElementById('workspace-layout');
     const sidebar = document.getElementById('app-sidebar');
     const backdrop = document.getElementById('sidebar-backdrop');
-    if (sidebar) sidebar.classList.toggle('mobile-open');
-    if (backdrop) backdrop.classList.toggle('active');
+    const toggleBtn = document.getElementById('sidebar-toggle-btn');
+
+    if (window.innerWidth > 768) {
+      if (sidebar) sidebar.classList.remove('mobile-open');
+      if (backdrop) backdrop.classList.remove('active');
+      if (layout) {
+        const isCollapsed = layout.classList.toggle('sidebar-collapsed');
+        if (toggleBtn) toggleBtn.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+        try {
+          localStorage.setItem('thendral_sidebar_collapsed', isCollapsed ? 'true' : 'false');
+        } catch (e) {}
+      }
+      return;
+    }
+
+    if (sidebar) {
+      const isOpen = sidebar.classList.toggle('mobile-open');
+      if (backdrop) backdrop.classList.toggle('active', isOpen);
+      if (toggleBtn) toggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    }
   }
 
   closeSidebar() {
     const sidebar = document.getElementById('app-sidebar');
     const backdrop = document.getElementById('sidebar-backdrop');
+    const toggleBtn = document.getElementById('sidebar-toggle-btn');
     if (sidebar) sidebar.classList.remove('mobile-open');
     if (backdrop) backdrop.classList.remove('active');
+    if (window.innerWidth <= 768 && toggleBtn) {
+      toggleBtn.setAttribute('aria-expanded', 'false');
+    }
   }
 
   switchSection(sectionId) {
@@ -1327,18 +1378,19 @@ class DashboardApp {
     const target = document.getElementById(targetSectionId);
     if (target) {
       target.classList.add('active');
-      if (resolved.anchor) {
-        const anchorEl = document.getElementById(resolved.anchor);
-        if (anchorEl) {
-          setTimeout(() => {
-            anchorEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }, 50);
-        } else {
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+      requestAnimationFrame(() => {
+        if (resolved.anchor && resolved.anchor !== targetSectionId) {
+          const anchorEl = document.getElementById(resolved.anchor);
+          if (anchorEl) {
+            const headerEl = document.querySelector('.workspace-header');
+            const headerH = headerEl ? headerEl.getBoundingClientRect().height : 48;
+            const targetTop = window.scrollY + anchorEl.getBoundingClientRect().top - headerH - 14;
+            window.scrollTo({ top: Math.max(0, targetTop), behavior: 'auto' });
+            return;
+          }
         }
-      } else {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      });
     }
 
     // Update Navigation item active classes
@@ -1455,7 +1507,7 @@ class DashboardApp {
 
     // 1. Header Identity
     this.setElValue('hdr-report-no', docNo);
-    this.setElValue('hdr-turbine-id', turb.turbineNumber || '—');
+    this.updateHeaderTurbineBadge(turb.turbineNumber || '');
 
     // 2. Global Service Date Input
     const reportDate = meta.reportDate || gen.reportDate || '';
@@ -2299,12 +2351,30 @@ class DashboardApp {
     }
   }
 
+  updateHeaderTurbineBadge(turbineVal) {
+    const cleanVal = String(turbineVal || '').trim();
+    const hasVal = cleanVal !== '' && cleanVal !== '—' && cleanVal !== '-';
+    const hdrTurb = document.getElementById('hdr-turbine-id');
+    const hdrWtg = document.getElementById('hdr-wtg-tag');
+    if (hdrTurb) {
+      hdrTurb.innerText = hasVal ? cleanVal : '';
+      hdrTurb.style.display = hasVal ? 'inline-flex' : 'none';
+    }
+    if (hdrWtg) {
+      hdrWtg.style.display = hasVal ? 'inline-flex' : 'none';
+    }
+  }
+
   async handleSignOut() {
     this._signingOut = true;
-    const logoutBtns = document.querySelectorAll('.btn-header-logout, #btn-header-logout');
+    const logoutBtns = document.querySelectorAll('#btn-sidebar-logout, .btn-sidebar-logout, .btn-header-logout, #btn-header-logout');
     logoutBtns.forEach(b => {
       b.disabled = true;
-      b.innerHTML = `<span>⏳</span> <span class="logout-label">Signing out...</span>`;
+      if (b.classList.contains('sidebar-logout-btn')) {
+        b.innerHTML = `<span style="font-size:12px;">⏳</span>`;
+      } else {
+        b.innerHTML = `<span>⏳</span> <span class="logout-label">Signing out...</span>`;
+      }
     });
 
     try {
@@ -2358,14 +2428,24 @@ class DashboardApp {
       } catch (e) {}
       logoutBtns.forEach(b => {
         b.disabled = false;
-        b.innerHTML = `
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
-            <polyline points="16 17 21 12 16 7"></polyline>
-            <line x1="21" y1="12" x2="9" y2="12"></line>
-          </svg>
-          <span class="logout-label">Sign Out</span>
-        `;
+        if (b.classList.contains('sidebar-logout-btn')) {
+          b.innerHTML = `
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+              <polyline points="16 17 21 12 16 7"></polyline>
+              <line x1="21" y1="12" x2="9" y2="12"></line>
+            </svg>
+          `;
+        } else {
+          b.innerHTML = `
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+              <polyline points="16 17 21 12 16 7"></polyline>
+              <line x1="21" y1="12" x2="9" y2="12"></line>
+            </svg>
+            <span class="logout-label">Sign Out</span>
+          `;
+        }
       });
     }
   }
@@ -4058,6 +4138,24 @@ class DashboardApp {
         this.closeSinglePhotoPreviewModal();
       }
     });
+
+    // 5. Prevent accidental trackpad pinch-zoom on wheel scroll inside workspace without ever blocking normal scroll
+    if (!this._scrollZoomGuardAttached) {
+      this._scrollZoomGuardAttached = true;
+      window.addEventListener('wheel', (e) => {
+        if (e.ctrlKey && e.target && e.target.closest && e.target.closest('#workspace-layout') && !e.target.closest('#report-modal')) {
+          e.preventDefault();
+        }
+      }, { passive: false });
+      document.addEventListener('gesturestart', (e) => {
+        if (e.target && e.target.closest && e.target.closest('#workspace-layout') && !e.target.closest('#report-modal')) {
+          e.preventDefault();
+        }
+      }, { passive: false });
+      window.addEventListener('resize', () => {
+        this.restoreSidebarState();
+      });
+    }
   }
 
   setObjectPath(obj, path, value) {
@@ -4990,8 +5088,7 @@ class DashboardApp {
           if (revDoc) revDoc.innerText = newVal;
         }
         if (path === 'turbine.turbineNumber') {
-          const hdrTurb = document.getElementById('hdr-turbine-id');
-          if (hdrTurb) hdrTurb.innerText = newVal;
+          this.updateHeaderTurbineBadge(newVal);
         }
       }
 
