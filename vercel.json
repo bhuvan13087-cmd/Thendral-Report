@@ -1,8 +1,15 @@
 {
   "version": 2,
-  "outputDirectory": ".",
-  "framework": null,
   "cleanUrls": true,
+  "builds": [
+    { "src": "api/index.js", "use": "@vercel/node" },
+    { "src": "index.html", "use": "@vercel/static" },
+    { "src": "favicon.ico", "use": "@vercel/static" },
+    { "src": "html2pdf.bundle.min.js", "use": "@vercel/static" },
+    { "src": "assets/**", "use": "@vercel/static" },
+    { "src": "styles/**", "use": "@vercel/static" },
+    { "src": "js/**", "use": "@vercel/static" }
+  ],
   "routes": [
     {
       "src": "/api/(.*)",
