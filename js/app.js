@@ -1443,16 +1443,9 @@ class DashboardApp {
     meta.reportDocNo = docNo;
     data.documentNumber = docNo;
 
-    // 1. Header Badges & Identity
+    // 1. Header Identity
     this.setElValue('hdr-report-no', docNo);
     this.setElValue('hdr-turbine-id', turb.turbineNumber || '—');
-
-    const statusBadge = document.getElementById('hdr-status-badge');
-    if (statusBadge) {
-      const st = meta.status || 'Draft';
-      statusBadge.innerText = st;
-      statusBadge.className = `report-lifecycle-badge ${st === 'Released' ? 'badge-released' : st === 'Draft' ? 'badge-draft' : 'badge-in-progress'}`;
-    }
 
     // 2. Global Service Date Input
     const reportDate = meta.reportDate || gen.reportDate || '';
