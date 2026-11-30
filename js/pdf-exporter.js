@@ -36,11 +36,17 @@ const PDFExporter = {
 
   // Generates standalone PDF download using html2pdf if available or initiates print
   async downloadPDF(elementId = 'report-preview-container', filename = null) {
-    // Force final state synchronization before generating PDF
-    if (typeof window !== 'undefined' && window.app && typeof window.app.syncFormToCurrentData === 'function') {
+    // Force final state synchronization and IndexedDB photo hydration before generating PDF
+    if (typeof window !== 'undefined' && window.app) {
       try {
-        window.app.syncFormToCurrentData();
-        if (elementId === 'report-preview-container') {
+        if (typeof window.app.syncFormToCurrentData === 'function') {
+          window.app.syncFormToCurrentData();
+        }
+        if (elementId === 'report-preview-container' && typeof window.app.hydrateReportPhotosFromDB === 'function') {
+          const uid = window.app.currentData?.createdByUid || window.app.currentUser?.uid || '';
+          await window.app.hydrateReportPhotosFromDB(window.app.currentData, window.app.currentReportId, uid);
+        }
+        if (elementId === 'report-preview-container' && typeof window.app.renderPreview === 'function') {
           window.app.renderPreview(true);
         }
       } catch (e) {
@@ -166,6 +172,9 @@ const PDFExporter = {
         await new Promise(resolve => setTimeout(resolve, 60));
 
         pdf.save(filename);
+        if (typeof window !== 'undefined' && window.app) {
+          window.app._lastPdfGeneratedReportId = window.app.currentReportId;
+        }
       } else {
         // Fallback to system print dialog
         window.print();

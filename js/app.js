@@ -832,52 +832,9 @@ class DashboardApp {
     this.currentReportId = loadedId;
     this.currentData = loadedData;
 
-    // 5. Merge any locally cached photo blobs from PhotoDB (strictly scoped by photoId or same reportId + UID)
-    try {
-      const localPhotos = await PhotoDB.getAllPhotos();
-      if (Array.isArray(localPhotos) && localPhotos.length > 0) {
-        const byIdMap = new Map();
-        const byReportSlotMap = new Map();
-        localPhotos.forEach(p => {
-          if (p && p.url && p.url.trim().length > 0 && (!p.createdByUid || p.createdByUid === uid)) {
-            if (p.id) byIdMap.set(p.id, p);
-            if (p.photoId) byIdMap.set(p.photoId, p);
-            if (p.reportId === this.currentReportId) {
-              if (p.slotId) byReportSlotMap.set(p.slotId, p);
-              if (p.inspectionItemId) byReportSlotMap.set(p.inspectionItemId, p);
-            }
-          }
-        });
-        (this.currentData.photos || []).forEach(p => {
-          if (!p.url || p.url.trim().length === 0) {
-            const cached = byIdMap.get(p.photoId) || byIdMap.get(p.id) || byReportSlotMap.get(p.slotId) || byReportSlotMap.get(p.inspectionItemId);
-            if (cached && cached.url) {
-              p.url = cached.url;
-              if (cached.cloudUrl && !p.cloudUrl) p.cloudUrl = cached.cloudUrl;
-              if (cached.caption && (!p.caption || p.caption.trim() === '')) {
-                p.caption = cached.caption;
-              }
-            }
-          }
-        });
-      }
-    } catch (e) {
-      console.warn('Local PhotoDB merge notice:', e);
-    }
-
-    // Ensure all loaded photos with URLs are safely persisted into PhotoDB
-    try {
-      if (Array.isArray(this.currentData.photos)) {
-        for (const p of this.currentData.photos) {
-          if (p && p.url && p.url.trim().length > 0) {
-            const pId = p.photoId || p.id || p.slotId || p.inspectionItemId;
-            if (pId) {
-              await PhotoDB.savePhoto({ id: pId, photoId: pId, reportId: this.currentReportId, createdByUid: uid, ...p });
-            }
-          }
-        }
-      }
-    } catch (e) {}
+    // 5. Merge locally stored photo blobs from IndexedDB (strictly scoped by UID + reportId/photoId)
+    await this.hydrateReportPhotosFromDB(this.currentData, this.currentReportId, uid);
+    await this._persistReportPhotosToLocalDB(this.currentData, this.currentReportId, uid);
 
     // 6. Cache user-scoped lightweight keys and save initial local record so refresh preserves exact doc number
     this.saveDraftToLocalStorage(this.currentData, uid);
@@ -962,48 +919,122 @@ class DashboardApp {
     ThendralReportStore.sanitizeReportData(this.currentData);
     PhotoManager.populateSamplePhotos(this.currentData);
 
-    // 5. Hydrate photos from PhotoDB to ensure photos are never blanked out on startup
-    try {
-      const localPhotos = await PhotoDB.getAllPhotos();
-      if (Array.isArray(localPhotos) && localPhotos.length > 0 && this.currentData) {
-        const localMap = new Map();
-        localPhotos.forEach(p => {
-          if (p && p.url && p.url.trim().length > 0) {
-            if (p.id) localMap.set(p.id, p);
-            if (p.photoId) localMap.set(p.photoId, p);
-            if (p.slotId) localMap.set(p.slotId, p);
-            if (p.inspectionItemId) localMap.set(p.inspectionItemId, p);
-          }
-        });
-        (this.currentData.photos || []).forEach(p => {
-          if (!p.url || p.url.trim().length === 0) {
-            const cached = localMap.get(p.photoId) || localMap.get(p.id) || localMap.get(p.slotId) || localMap.get(p.inspectionItemId);
-            if (cached && cached.url) {
-              p.url = cached.url;
-              if (cached.caption && (!p.caption || p.caption.trim() === '')) {
-                p.caption = cached.caption;
+    const activeUid = this.currentUser?.uid || this.currentData?.createdByUid || '';
+    const activeReportId = this.currentReportId || this.currentData?.meta?.reportId || '';
+    // 5. Hydrate photos from PhotoDB strictly scoped to user UID & reportId
+    await this.hydrateReportPhotosFromDB(this.currentData, activeReportId, activeUid);
+    // 6. Ensure non-empty photos are saved in PhotoDB with UID & reportId attribution
+    await this._persistReportPhotosToLocalDB(this.currentData, activeReportId, activeUid);
+  }
+
+  async hydrateReportPhotosFromDB(data, reportId = null, uid = null) {
+    if (!data || !Array.isArray(data.photos) || data.photos.length === 0) return { hydrated: 0, missing: 0 };
+    const targetReportId = reportId || data.meta?.reportId || '';
+    const targetUid = uid ?? (this.currentUser?.uid || data.createdByUid || '');
+    const needsHydration = data.photos.some(p => p && (!p.url || p.url.trim().length === 0));
+
+    if (needsHydration) {
+      try {
+        const localPhotos = await PhotoDB.getAllPhotos();
+        if (Array.isArray(localPhotos) && localPhotos.length > 0) {
+          const byIdMap = new Map();
+          const byReportSlotMap = new Map();
+          localPhotos.forEach(p => {
+            const hasUrl = p && typeof p.url === 'string' && p.url.trim().length > 0;
+            // Strict cross-user isolation: authenticated sessions never read other users' or untagged local blobs
+            const ownerMatches = targetUid ? (p.createdByUid === targetUid) : (!p.createdByUid);
+            if (hasUrl && ownerMatches) {
+              if (p.id) byIdMap.set(p.id, p);
+              if (p.photoId) byIdMap.set(p.photoId, p);
+              if (targetReportId && p.reportId === targetReportId) {
+                if (p.slotId) byReportSlotMap.set(p.slotId, p);
+                if (p.inspectionItemId) byReportSlotMap.set(p.inspectionItemId, p);
               }
             }
-          }
-        });
+          });
+          data.photos.forEach(p => {
+            if (p && (!p.url || p.url.trim().length === 0)) {
+              const cached = byIdMap.get(p.photoId) || byIdMap.get(p.id) || byReportSlotMap.get(p.slotId) || byReportSlotMap.get(p.inspectionItemId);
+              if (cached && cached.url) {
+                p.url = cached.url;
+                p.storageMode = 'local-temp';
+                if (cached.caption && (!p.caption || p.caption.trim() === '')) {
+                  p.caption = cached.caption;
+                }
+              }
+            }
+          });
+        }
+      } catch (e) {
+        console.warn('Local PhotoDB hydration notice:', e);
       }
-    } catch (e) {
-      console.warn('Local PhotoDB merge notice in loadInitialData:', e);
     }
 
-    // 6. Ensure non-empty photos are saved in PhotoDB
+    const hydrated = data.photos.filter(p => p && p.url && p.url.trim().length > 0).length;
+    const missing = data.photos.filter(p => p && (!p.url || p.url.trim().length === 0)).length;
+    return { hydrated, missing };
+  }
+
+  async _savePhotoToLocalDB(photoObj, reportId = null, uid = null) {
+    if (!photoObj || !photoObj.url || typeof photoObj.url !== 'string' || photoObj.url.trim().length === 0) {
+      return true;
+    }
+    const pId = photoObj.photoId || photoObj.id || photoObj.slotId || photoObj.inspectionItemId;
+    if (!pId) return false;
+    const resolvedReportId = reportId || photoObj.reportId || this.currentReportId || this.currentData?.meta?.reportId || 'TWS-REP';
+    const resolvedUid = uid ?? (photoObj.createdByUid || this.currentUser?.uid || this.currentData?.createdByUid || '');
+    const record = {
+      ...photoObj,
+      id: pId,
+      photoId: pId,
+      reportId: resolvedReportId,
+      createdByUid: resolvedUid,
+      storageMode: 'local-temp'
+    };
+    delete record.cloudUrl;
+    delete record.storagePath;
+    delete record.uploadStatus;
+    delete record.uploadProgress;
+    delete record.uploadError;
+
     try {
-      if (Array.isArray(this.currentData.photos)) {
-        for (const p of this.currentData.photos) {
-          if (p && p.url && p.url.trim().length > 0) {
-            const pId = p.photoId || p.id || p.slotId || p.inspectionItemId;
-            if (pId) {
-              await PhotoDB.savePhoto({ id: pId, photoId: pId, ...p });
-            }
-          }
-        }
-      }
-    } catch (e) {}
+      await PhotoDB.savePhoto(record);
+      return true;
+    } catch (err) {
+      console.error('[LOCAL_PHOTO_STORAGE_ERROR]', err);
+      this.showToast(`⚠️ ${err.message || 'Browser temporary image storage failed (check available device storage).'}`);
+      return false;
+    }
+  }
+
+  async _persistReportPhotosToLocalDB(data, reportId = null, uid = null) {
+    if (!data || !Array.isArray(data.photos)) return true;
+    let allSaved = true;
+    for (const p of data.photos) {
+      const ok = await this._savePhotoToLocalDB(p, reportId, uid);
+      if (!ok) allSaved = false;
+    }
+    return allSaved;
+  }
+
+  async cleanupTempPhotosForReport(reportId = this.currentReportId, options = {}) {
+    if (!reportId) return 0;
+    if (options.onlyIfPdfGenerated && this._lastPdfGeneratedReportId !== reportId) {
+      this.showToast('ℹ️ Generate and download the PDF before clearing temporary report photos.');
+      return 0;
+    }
+    const uid = this.currentUser?.uid || this.currentData?.createdByUid || '';
+    const removedCount = await PhotoDB.deletePhotosByReport(reportId, uid);
+    if (removedCount > 0 && reportId === this.currentReportId && this.currentData && Array.isArray(this.currentData.photos)) {
+      this.currentData.photos.forEach(p => { if (p) p.url = ''; });
+      this.renderPhotoGrid();
+      this.renderBearingsTable();
+      this.renderGearsTable();
+      this.renderAuxiliaryTables();
+      this.renderSectionPhotos();
+      this.updateSectionIndicators();
+    }
+    return removedCount;
   }
 
   saveDraftToLocalStorage(data, uid = null) {
@@ -1055,59 +1086,13 @@ class DashboardApp {
       if (ownerName) this.currentData.createdByName = ownerName;
       const uid = ownerUid;
 
-      // A. Re-hydrate any empty URLs from PhotoDB if necessary (scoped by photoId or same reportId)
-      const hasEmptyPhotoUrls = Array.isArray(this.currentData.photos) && this.currentData.photos.some(p => !p.url || p.url.trim().length === 0);
-      if (hasEmptyPhotoUrls) {
-        try {
-          const cachedPhotos = await PhotoDB.getAllPhotos();
-          if (Array.isArray(cachedPhotos) && cachedPhotos.length > 0) {
-            const byIdMap = new Map();
-            const byReportSlotMap = new Map();
-            cachedPhotos.forEach(p => {
-              const bestUrl = (p && p.url && p.url.trim().length > 0) ? p.url : (p && p.cloudUrl ? p.cloudUrl : '');
-              if (bestUrl && (!p.createdByUid || !uid || p.createdByUid === uid)) {
-                if (p.id) byIdMap.set(p.id, bestUrl);
-                if (p.photoId) byIdMap.set(p.photoId, bestUrl);
-                if (p.reportId === this.currentReportId) {
-                  if (p.slotId) byReportSlotMap.set(p.slotId, bestUrl);
-                  if (p.inspectionItemId) byReportSlotMap.set(p.inspectionItemId, bestUrl);
-                }
-              }
-            });
-            this.currentData.photos.forEach(p => {
-              if (!p.url || p.url.trim().length === 0) {
-                const cachedUrl = byIdMap.get(p.photoId) || byIdMap.get(p.id) || byReportSlotMap.get(p.slotId) || byReportSlotMap.get(p.inspectionItemId);
-                if (cachedUrl) p.url = cachedUrl;
-              }
-            });
-          }
-        } catch (rehydrateErr) {
-          console.warn('Photo re-hydration notice in syncActiveReportToDB:', rehydrateErr);
-        }
-      }
+      // A. Re-hydrate any empty URLs from PhotoDB if necessary (strictly scoped by UID & reportId)
+      await this.hydrateReportPhotosFromDB(this.currentData, this.currentReportId, uid);
 
       // B. Persist attached photos to PhotoDB only when dirty
       if (this._photosDirty && Array.isArray(this.currentData.photos) && this.currentData.photos.length > 0) {
-        try {
-          for (const p of this.currentData.photos) {
-            if (p && p.url && typeof p.url === 'string' && p.url.trim().length > 0) {
-              const pId = p.photoId || p.id || p.slotId || p.inspectionItemId;
-              if (pId) {
-                const photoRecord = {
-                  ...p,
-                  id: pId,
-                  photoId: pId,
-                  createdByUid: uid || p.createdByUid || '',
-                  reportId: this.currentReportId || meta.reportId || 'TWS-REP'
-                };
-                await PhotoDB.savePhoto(photoRecord);
-              }
-            }
-          }
-          this._photosDirty = false;
-        } catch (photoSaveErr) {
-          console.warn('PhotoDB bulk save notice in syncActiveReportToDB:', photoSaveErr);
-        }
+        const savedOk = await this._persistReportPhotosToLocalDB(this.currentData, this.currentReportId, uid);
+        if (savedOk) this._photosDirty = false;
       }
 
       const record = {
@@ -1134,7 +1119,7 @@ class DashboardApp {
       await ReportDB.saveReport(record);
       this.saveDraftToLocalStorage(this.currentData, sessionUid);
 
-      // 2. Cloud Firestore Sync (canonical source of truth when authenticated)
+      // 2. Cloud Firestore Sync (canonical source of truth for report text when authenticated)
       if (window.firebaseService && window.firebaseService.currentUser) {
         if (!window.firebaseService.isOnline) {
           this.updateCloudSyncBadge('offline');
@@ -1143,14 +1128,12 @@ class DashboardApp {
         }
         try {
           this.updateCloudSyncBadge('syncing');
-          await window.firebaseService.saveReportToCloud(record, { waitForPhotos: syncOptions.waitForPhotos !== false });
-          // Re-persist updated cloudUrl / uploadStatus metadata locally
+          await window.firebaseService.saveReportToCloud(record);
           await ReportDB.saveReport(record);
           this.saveDraftToLocalStorage(this.currentData, sessionUid);
           this.updateCloudSyncBadge('synced');
           this.updateReportsCountBadge();
-          const failedPhotos = (this.currentData.photos || []).filter(p => p && p.uploadStatus === 'failed').length;
-          return { localSaved: true, cloudSynced: true, failedPhotos };
+          return { localSaved: true, cloudSynced: true };
         } catch (err) {
           console.error('[CLOUD_SAVE_ERROR] Firestore save failed (data preserved locally):', err);
           this.updateCloudSyncBadge('offline');
@@ -1230,7 +1213,7 @@ class DashboardApp {
     saveBtns.forEach(b => { b.disabled = true; });
 
     try {
-      const result = await this.syncActiveReportToDB(null, { waitForPhotos: true });
+      const result = await this.syncActiveReportToDB();
       const isAuthUser = !!(window.firebaseService && window.firebaseService.currentUser);
 
       if (isAuthUser && (!result || !result.cloudSynced)) {
@@ -1244,9 +1227,7 @@ class DashboardApp {
       if (this.currentSection === 'step-history') {
         this.renderHistorySection();
       }
-      if (result && result.failedPhotos > 0) {
-        this.showToast(`✓ Draft saved to Firestore (${result.failedPhotos} photo(s) failed Cloud Storage upload and remain locally — click Save to retry).`);
-      } else if (result && result.cloudSynced) {
+      if (result && result.cloudSynced) {
         this.showToast('✓ Draft Saved to Cloud Firestore & Local Storage.');
       } else {
         this.showToast('✓ Draft Saved to Local Storage.');
@@ -2006,53 +1987,10 @@ class DashboardApp {
     // Restore photo mapping and ensure all photos have unique IDs
     PhotoManager.populateSamplePhotos(this.currentData);
 
-    // Merge any locally cached photo data from PhotoDB (strictly scoped by photoId or same reportId + UID)
-    try {
-      const uid = originalCreatorUid || this.currentUser?.uid || this.currentData.createdByUid;
-      const localPhotos = await PhotoDB.getAllPhotos();
-      if (Array.isArray(localPhotos) && localPhotos.length > 0) {
-        const byIdMap = new Map();
-        const byReportSlotMap = new Map();
-        localPhotos.forEach(p => {
-          if (p && p.url && p.url.trim().length > 0 && (!p.createdByUid || !uid || p.createdByUid === uid)) {
-            if (p.id) byIdMap.set(p.id, p);
-            if (p.photoId) byIdMap.set(p.photoId, p);
-            if (p.reportId === this.currentReportId) {
-              if (p.slotId) byReportSlotMap.set(p.slotId, p);
-              if (p.inspectionItemId) byReportSlotMap.set(p.inspectionItemId, p);
-            }
-          }
-        });
-        (this.currentData.photos || []).forEach(p => {
-          if (!p.url || p.url.trim().length === 0) {
-            const cached = byIdMap.get(p.photoId) || byIdMap.get(p.id) || byReportSlotMap.get(p.slotId) || byReportSlotMap.get(p.inspectionItemId);
-            if (cached && cached.url) {
-              p.url = cached.url;
-              if (cached.cloudUrl && !p.cloudUrl) p.cloudUrl = cached.cloudUrl;
-              if (cached.caption && (!p.caption || p.caption.trim() === '')) {
-                p.caption = cached.caption;
-              }
-            }
-          }
-        });
-      }
-    } catch (e) {
-      console.warn('Local PhotoDB merge notice:', e);
-    }
-
-    // Persist any non-empty photos back to PhotoDB
-    try {
-      if (Array.isArray(this.currentData.photos)) {
-        for (const p of this.currentData.photos) {
-          if (p && p.url && p.url.trim().length > 0) {
-            const pid = p.photoId || p.id || p.slotId || p.inspectionItemId;
-            if (pid) {
-              await PhotoDB.savePhoto({ id: pid, photoId: pid, ...p });
-            }
-          }
-        }
-      }
-    } catch (e) {}
+    // Merge any locally cached photo data from PhotoDB (strictly scoped by UID + reportId/photoId)
+    const uid = originalCreatorUid || this.currentUser?.uid || this.currentData.createdByUid || '';
+    const { missing: missingLocalPhotos } = await this.hydrateReportPhotosFromDB(this.currentData, this.currentReportId, uid);
+    await this._persistReportPhotosToLocalDB(this.currentData, this.currentReportId, uid);
 
     this.saveDraftToLocalStorage(this.currentData, this.currentUser?.uid);
 
@@ -2061,7 +1999,12 @@ class DashboardApp {
     this.updateSectionIndicators();
     this.switchSection('step-report-details');
 
-    this.showToast(`✓ Opened Report: ${this.currentData.meta ? this.currentData.meta.reportDocNo : 'Report'}`);
+    const docLabel = this.currentData.meta ? this.currentData.meta.reportDocNo : 'Report';
+    if (missingLocalPhotos > 0) {
+      this.showToast(`ℹ️ Opened ${docLabel}. ${missingLocalPhotos} temporary photo(s) stored in the original browser/device are not available here.`);
+    } else {
+      this.showToast(`✓ Opened Report: ${docLabel}`);
+    }
   }
 
   async duplicateHistoryReport(reportId) {
@@ -2438,30 +2381,9 @@ class DashboardApp {
     const data = record.reportData || record.data || record;
     PhotoManager.populateSamplePhotos(data);
 
-    // Re-hydrate any stripped photo URLs from PhotoDB before rendering PDF
-    if (Array.isArray(data.photos) && data.photos.some(p => p && (!p.url || p.url.trim().length === 0))) {
-      try {
-        const cachedPhotos = await PhotoDB.getAllPhotos();
-        if (Array.isArray(cachedPhotos) && cachedPhotos.length > 0) {
-          const photoMap = new Map();
-          cachedPhotos.forEach(p => {
-            const bestUrl = (p && p.url && p.url.trim().length > 0) ? p.url : (p && p.cloudUrl ? p.cloudUrl : '');
-            if (bestUrl) {
-              if (p.id) photoMap.set(p.id, bestUrl);
-              if (p.photoId) photoMap.set(p.photoId, bestUrl);
-              if (p.slotId) photoMap.set(p.slotId, bestUrl);
-              if (p.inspectionItemId) photoMap.set(p.inspectionItemId, bestUrl);
-            }
-          });
-          data.photos.forEach(p => {
-            if (p && (!p.url || p.url.trim().length === 0)) {
-              const restored = photoMap.get(p.photoId) || photoMap.get(p.id) || photoMap.get(p.slotId) || photoMap.get(p.inspectionItemId);
-              if (restored) p.url = restored;
-            }
-          });
-        }
-      } catch (e) {}
-    }
+    // Re-hydrate any locally stored photo URLs from PhotoDB before rendering PDF
+    const exportOwnerUid = record.createdByUid || record.auditMetadata?.createdByUid || data.createdByUid || this.currentUser?.uid || '';
+    await this.hydrateReportPhotosFromDB(data, reportId, exportOwnerUid);
 
     // If this is currently loaded report, download directly
     if (reportId === this.currentReportId) {
@@ -3565,9 +3487,6 @@ class DashboardApp {
                 <div class="photo-card-name">${pointName}</div>
               </div>
               <input type="text" class="photo-caption-input" value="${safeCaptionAttr}" oninput="app.updatePhotoCaption('${safePidJs}', this.value)" onchange="app.updatePhotoCaption('${safePidJs}', this.value)" placeholder="Enter observation / caption...">
-              <div class="photo-upload-status-row" data-photo-upload-status="${this._escapeAttr(pId)}" style="font-size:0.75rem;margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                ${this._formatPhotoUploadStatusHtml(p, safePidJs)}
-              </div>
             </div>
             <div class="photo-card-actions">
               <button type="button" class="btn btn-outline btn-sm" onclick="app.openEditPhotoModal('${safePidJs}', '${safeItemJs}', '${safePointJs}', '${safeCaptionJs}')">
@@ -3593,59 +3512,6 @@ class DashboardApp {
 
   _escapeAttr(str) {
     return this._escapeHtml(str).replace(/"/g, '&quot;');
-  }
-
-  _formatPhotoUploadStatusHtml(photo, safePidJs = '') {
-    if (!photo) return '';
-    const pidJs = safePidJs || String(photo.photoId || photo.id || '').replace(/'/g, "\\'");
-    if ((photo.cloudUrl && String(photo.cloudUrl).startsWith('http')) || photo.uploadStatus === 'uploaded') {
-      return '<span style="color:#15803d;font-weight:600;">☁️ Cloud Storage (100%)</span>';
-    }
-    if (photo.uploadStatus === 'uploading') {
-      const pct = Math.max(0, Math.min(100, Number(photo.uploadProgress || 0)));
-      return `<span style="color:#0369a1;font-weight:600;">⏳ Uploading ${pct}%...</span>`;
-    }
-    if (photo.uploadStatus === 'failed') {
-      const errMsg = photo.uploadError || 'Cloud upload failed';
-      return `<span style="color:#b91c1c;font-weight:600;" title="${this._escapeAttr(errMsg)}">⚠️ ${this._escapeHtml(errMsg)}</span> <button type="button" class="btn btn-outline btn-sm" style="padding:1px 6px;font-size:0.7rem;" onclick="app.retryPhotoUpload('${pidJs}')">↻ Retry</button>`;
-    }
-    return '<span style="color:#475569;">📱 Local backup ready • Pending cloud sync</span>';
-  }
-
-  updatePhotoUploadUI(photoId, photo) {
-    if (!photoId || typeof document === 'undefined') return;
-    const rows = document.querySelectorAll('.photo-upload-status-row');
-    for (const el of rows) {
-      if (el.getAttribute('data-photo-upload-status') === photoId) {
-        el.innerHTML = this._formatPhotoUploadStatusHtml(photo);
-      }
-    }
-  }
-
-  async retryPhotoUpload(photoId) {
-    if (!photoId || !this.currentData || !Array.isArray(this.currentData.photos)) return;
-    const photo = this.currentData.photos.find(p => p && (p.photoId === photoId || p.id === photoId));
-    if (!photo) return;
-    if (!window.firebaseService || !window.firebaseService.currentUser) {
-      this.showToast('⚠️ Sign in required to upload photo to Cloud Storage');
-      return;
-    }
-
-    photo.uploadStatus = 'uploading';
-    photo.uploadProgress = 0;
-    photo.uploadError = '';
-    this.updatePhotoUploadUI(photoId, photo);
-
-    const res = await window.firebaseService.uploadPendingPhotosForReport(this.currentReportId, [photo], { bypassCooldown: true });
-    this.updatePhotoUploadUI(photoId, photo);
-
-    if (res.uploaded > 0 && photo.cloudUrl) {
-      this._photosDirty = true;
-      await this.syncActiveReportToDB();
-      this.showToast('✓ Photo uploaded to Cloud Storage');
-    } else {
-      this.showToast(`⚠️ ${photo.uploadError || res.error || 'Cloud Storage upload failed'}`);
-    }
   }
 
   // Open Modal to Add / Attach Photo (General Hub)
@@ -3770,18 +3636,19 @@ class DashboardApp {
       return;
     }
 
-    this.uploadProgressMap = this.uploadProgressMap || new Map();
+    const uid = this.currentUser?.uid || this.currentData?.createdByUid || '';
     const captionVal = (document.getElementById('modal-photo-caption')?.value || '').trim();
     const timestamp = CameraManager.getFormattedTimestamp ? CameraManager.getFormattedTimestamp() : new Date().toLocaleString('en-GB');
 
     if (this.activePhotoTarget) {
       // Row-Level Photo Target (Bearings, Gears, etc.)
       const isTargetEdit = !this.activePhotoTarget.isNew && this.activePhotoTarget.targetPhotoId;
-      const addedPhotos = [];
 
       for (let i = 0; i < b64List.length; i++) {
         const photoMeta = {
           photoId: (isTargetEdit && i === 0) ? this.activePhotoTarget.targetPhotoId : undefined,
+          reportId: this.currentReportId,
+          createdByUid: uid,
           sectionId: this.activePhotoTarget.sectionId,
           inspectionItemId: this.activePhotoTarget.itemId,
           slotId: this.activePhotoTarget.itemId,
@@ -3794,14 +3661,10 @@ class DashboardApp {
         };
 
         const attached = PhotoManager.attachPhotoToItem(this.currentData, photoMeta, true);
-        await PhotoDB.savePhoto({ id: attached.photoId, ...attached });
-        addedPhotos.push(attached);
+        await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
       }
 
       const targetLabel = this.activePhotoTarget.label;
-      if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
-        window.firebaseService.queueBackgroundPhotoUploads(this.currentReportId, addedPhotos);
-      }
 
       this.closeAddPhotoModal();
       this._photosDirty = true;
@@ -3842,9 +3705,10 @@ class DashboardApp {
       caption = captionVal || (slot ? slot.defaultCaption : 'Inspection Photo');
     }
 
-    const addedPhotos = [];
     for (let i = 0; i < b64List.length; i++) {
       const newRecord = {
+        reportId: this.currentReportId,
+        createdByUid: uid,
         sectionId: 'general',
         inspectionItemId: slotId,
         category: cat,
@@ -3856,12 +3720,7 @@ class DashboardApp {
       };
 
       const attached = PhotoManager.attachPhotoToItem(this.currentData, newRecord, true);
-      await PhotoDB.savePhoto({ id: attached.photoId, ...attached });
-      addedPhotos.push(attached);
-    }
-
-    if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
-      window.firebaseService.queueBackgroundPhotoUploads(this.currentReportId, addedPhotos);
+      await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
     }
 
     this.closeAddPhotoModal();
@@ -3881,7 +3740,7 @@ class DashboardApp {
     const files = Array.from(fileList);
     this.showToast(`⏳ Processing ${files.length} photo(s)...`);
 
-    this.uploadProgressMap = this.uploadProgressMap || new Map();
+    const uid = this.currentUser?.uid || this.currentData?.createdByUid || '';
     const timestamp = CameraManager.getFormattedTimestamp ? CameraManager.getFormattedTimestamp() : new Date().toLocaleString('en-GB');
     const addedPhotos = [];
 
@@ -3891,6 +3750,8 @@ class DashboardApp {
         const base64 = await PhotoManager.processImageFile(file);
         const cleanName = file.name ? file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ') : `Photo ${i + 1}`;
         const photoMeta = {
+          reportId: this.currentReportId,
+          createdByUid: uid,
           sectionId: 'general',
           category: 'Custom',
           label: cleanName,
@@ -3901,7 +3762,7 @@ class DashboardApp {
         };
 
         const attached = PhotoManager.attachPhotoToItem(this.currentData, photoMeta, true);
-        await PhotoDB.savePhoto({ id: attached.photoId, ...attached });
+        await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
         addedPhotos.push(attached);
 
         if (i % 3 === 2) {
@@ -3916,9 +3777,6 @@ class DashboardApp {
     if (batchInput) batchInput.value = '';
 
     this._photosDirty = true;
-    if (addedPhotos.length > 0 && window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
-      window.firebaseService.queueBackgroundPhotoUploads(this.currentReportId, addedPhotos);
-    }
 
     this.renderBearingsTable();
     this.renderGearsTable();
@@ -3927,7 +3785,7 @@ class DashboardApp {
     this.renderPhotoGrid();
     this.debouncedSaveAndRender(false);
     this.updateSectionIndicators();
-    this.showToast(`✓ Added ${addedPhotos.length} photo(s) to report`);
+    this.showToast(`✓ Added ${addedPhotos.length} photo(s) locally`);
   }
 
   // Real-Time Camera Snap & Attach Handler
@@ -3935,9 +3793,11 @@ class DashboardApp {
     const snap = CameraManager.capturePhoto();
     if (!snap || !snap.url) return;
 
-    this.uploadProgressMap = this.uploadProgressMap || new Map();
+    const uid = this.currentUser?.uid || this.currentData?.createdByUid || '';
     const timestamp = snap.timestamp || (CameraManager.getFormattedTimestamp ? CameraManager.getFormattedTimestamp() : new Date().toLocaleString('en-GB'));
     const photoMeta = {
+      reportId: this.currentReportId,
+      createdByUid: uid,
       sectionId: 'general',
       inspectionItemId: snap.slotId || ('cam_' + Date.now()),
       category: 'General',
@@ -3949,12 +3809,8 @@ class DashboardApp {
     };
 
     const attached = PhotoManager.attachPhotoToItem(this.currentData, photoMeta, true);
-    await PhotoDB.savePhoto({ id: attached.photoId, ...attached });
+    await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
     this._photosDirty = true;
-
-    if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
-      window.firebaseService.queueBackgroundPhotoUploads(this.currentReportId, [attached]);
-    }
 
     this.renderBearingsTable();
     this.renderGearsTable();
@@ -3963,7 +3819,7 @@ class DashboardApp {
     this.renderPhotoGrid();
     this.debouncedSaveAndRender(false);
     this.updateSectionIndicators();
-    this.showToast('✓ Photo captured and attached to report');
+    this.showToast('✓ Photo captured and stored locally');
   }
 
   updatePhotoCaption(itemId, newCaption) {
@@ -4796,7 +4652,7 @@ class DashboardApp {
   }
 
   // Live PDF Preview Modal
-  openReportModal() {
+  async openReportModal() {
     this.syncFormToCurrentData();
     this.modalCurrentPage = 1;
     this.isEditPreviewMode = false;
@@ -4808,6 +4664,8 @@ class DashboardApp {
     }
     const modal = document.getElementById('report-modal');
     if (modal) modal.classList.add('active');
+    const uid = this.currentData?.createdByUid || this.currentUser?.uid || '';
+    await this.hydrateReportPhotosFromDB(this.currentData, this.currentReportId, uid);
     this.renderPreview(true);
   }
 
@@ -5062,7 +4920,8 @@ class DashboardApp {
       const updatedPhoto = PhotoManager.replacePhotoById(this.currentData, this.activePreviewReplacePhotoId, base64Url, timestamp);
       if (updatedPhoto) {
         this._photosDirty = true;
-        await PhotoDB.savePhoto(updatedPhoto);
+        const uid = this.currentUser?.uid || this.currentData?.createdByUid || '';
+        await this._savePhotoToLocalDB(updatedPhoto, this.currentReportId, uid);
       }
 
       this.renderPreview(true);

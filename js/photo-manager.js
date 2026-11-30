@@ -9,6 +9,16 @@ class ThendralImageStore {
     this.dbName = dbName;
     this.storeName = storeName;
     this.db = null;
+    this.lastError = null;
+  }
+
+  _formatStorageError(err) {
+    const name = String(err?.name || '');
+    const msg = String(err?.message || '').toLowerCase();
+    if (name === 'QuotaExceededError' || msg.includes('quota')) {
+      return new Error('Browser storage quota exceeded while saving photo locally. Download your PDF or remove unused photos to free space.');
+    }
+    return new Error(err?.message || 'Failed to save photo in browser IndexedDB storage.');
   }
 
   async openDB() {
@@ -30,8 +40,9 @@ class ThendralImageStore {
   }
 
   async savePhoto(photoObj) {
-    if (!photoObj) return;
+    if (!photoObj) return false;
     try {
+      this.lastError = null;
       if (!photoObj.id) {
         photoObj.id = photoObj.photoId || photoObj.slotId || photoObj.inspectionItemId || ('p_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6));
       }
@@ -39,16 +50,19 @@ class ThendralImageStore {
         photoObj.photoId = photoObj.id;
       }
       const db = await this.openDB();
-      return new Promise((resolve, reject) => {
+      return await new Promise((resolve, reject) => {
         const tx = db.transaction([this.storeName], 'readwrite');
         const store = tx.objectStore(this.storeName);
         store.put(photoObj);
         tx.oncomplete = () => resolve(true);
-        tx.onerror = (e) => reject(e.target.error);
-        tx.onabort = (e) => reject((e && e.target && e.target.error) || new Error('PhotoDB save aborted'));
+        tx.onerror = (e) => reject(this._formatStorageError(e?.target?.error));
+        tx.onabort = (e) => reject(this._formatStorageError((e && e.target && e.target.error) || new Error('PhotoDB save aborted')));
       });
     } catch (err) {
-      console.warn('IndexedDB save failed, fallback to memory:', err);
+      const formatted = this._formatStorageError(err);
+      this.lastError = formatted.message;
+      console.warn('IndexedDB photo save error:', formatted.message);
+      throw formatted;
     }
   }
 
@@ -96,6 +110,27 @@ class ThendralImageStore {
       });
     } catch (err) {
       console.warn('IndexedDB delete error:', err);
+    }
+  }
+
+  async deletePhotosByReport(reportId, uid = null) {
+    if (!reportId) return 0;
+    try {
+      const all = await this.getAllPhotos();
+      const targets = all.filter(p => p && p.reportId === reportId && (!uid || !p.createdByUid || p.createdByUid === uid));
+      if (targets.length === 0) return 0;
+      const db = await this.openDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction([this.storeName], 'readwrite');
+        const store = tx.objectStore(this.storeName);
+        targets.forEach(p => { if (p.id) store.delete(p.id); });
+        tx.oncomplete = () => resolve(targets.length);
+        tx.onerror = (e) => reject(e.target.error);
+        tx.onabort = (e) => reject((e && e.target && e.target.error) || new Error('PhotoDB report cleanup aborted'));
+      });
+    } catch (err) {
+      console.warn('IndexedDB report photo cleanup error:', err);
+      return 0;
     }
   }
 
@@ -330,8 +365,6 @@ const PhotoManager = {
       ? report.photos[existingIndex].orderIndex
       : report.photos.reduce((maxIdx, p) => Math.max(maxIdx, (p && typeof p.orderIndex === 'number') ? p.orderIndex : -1), -1) + 1;
 
-    const isHttpUrl = typeof photoMeta.url === 'string' && photoMeta.url.startsWith('http');
-
     const normalizedRecord = {
       id: photoId,
       photoId: photoId,
@@ -348,9 +381,7 @@ const PhotoManager = {
       caption: photoMeta.caption || '',
       timestamp: photoMeta.timestamp || new Date().toLocaleString('en-GB').replace(/,/g, ''),
       url: photoMeta.url,
-      cloudUrl: photoMeta.cloudUrl || (isHttpUrl ? photoMeta.url : ''),
-      uploadStatus: photoMeta.uploadStatus || (isHttpUrl ? 'uploaded' : 'pending'),
-      uploadProgress: typeof photoMeta.uploadProgress === 'number' ? photoMeta.uploadProgress : (isHttpUrl ? 100 : 0),
+      storageMode: 'local-temp',
       orderIndex: typeof photoMeta.orderIndex === 'number' ? photoMeta.orderIndex : nextOrderIndex,
       createdAt: (existingIndex >= 0 && report.photos[existingIndex].createdAt) ? report.photos[existingIndex].createdAt : (photoMeta.createdAt || new Date().toISOString())
     };
@@ -394,7 +425,7 @@ const PhotoManager = {
     const photo = report.photos.find(p => p && (p.photoId === photoId || p.id === photoId || p.slotId === photoId || p.inspectionItemId === photoId));
     if (photo) {
       photo.url = newUrl;
-      photo.cloudUrl = '';
+      photo.storageMode = 'local-temp';
       photo.id = photo.id || photo.photoId || photoId;
       photo.photoId = photo.photoId || photo.id || photoId;
       if (newTimestamp) photo.timestamp = newTimestamp;
