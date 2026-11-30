@@ -4143,12 +4143,16 @@ class DashboardApp {
     if (!this._scrollZoomGuardAttached) {
       this._scrollZoomGuardAttached = true;
       window.addEventListener('wheel', (e) => {
-        if (e.ctrlKey && e.target && e.target.closest && e.target.closest('#workspace-layout') && !e.target.closest('#report-modal')) {
+        const isWorkspaceActive = document.documentElement.classList.contains('session-active') || (e.target && e.target.closest && e.target.closest('#workspace-layout'));
+        const isPreviewModal = e.target && e.target.closest && e.target.closest('#report-modal');
+        if (e.ctrlKey && isWorkspaceActive && !isPreviewModal) {
           e.preventDefault();
         }
       }, { passive: false });
       document.addEventListener('gesturestart', (e) => {
-        if (e.target && e.target.closest && e.target.closest('#workspace-layout') && !e.target.closest('#report-modal')) {
+        const isWorkspaceActive = document.documentElement.classList.contains('session-active') || (e.target && e.target.closest && e.target.closest('#workspace-layout'));
+        const isPreviewModal = e.target && e.target.closest && e.target.closest('#report-modal');
+        if (isWorkspaceActive && !isPreviewModal) {
           e.preventDefault();
         }
       }, { passive: false });
