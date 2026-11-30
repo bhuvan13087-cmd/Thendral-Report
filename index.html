@@ -14,7 +14,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
 
   <!-- Application Stylesheets -->
-  <link rel="stylesheet" href="styles/main.css?v=3.2.3">
+  <link rel="stylesheet" href="styles/main.css?v=3.2.4">
   <link rel="stylesheet" href="styles/print.css?v=3.1.2">
 
   <!-- Early Persistent Session State Initializer -->
@@ -624,9 +624,9 @@
 
         <!-- Middle: Real Auto-Save State Indicator -->
         <div class="header-middle-controls">
-          <div class="autosave-indicator saved" id="hdr-autosave-indicator">
-            <span class="autosave-dot">✓</span>
-            <span id="hdr-autosave-text">All changes saved</span>
+          <div class="autosave-indicator not-saved" id="hdr-autosave-indicator">
+            <span class="autosave-dot">○</span>
+            <span id="hdr-autosave-text">Not Saved</span>
           </div>
         </div>
 
@@ -2219,7 +2219,7 @@
       <div class="app-modal-header">
         <div class="app-modal-title" style="display: flex; align-items: center; gap: 8px;">
           <span>📄</span> Multi-Page Technical PDF Preview
-          <span id="preview-save-indicator" class="autosave-indicator saved" title="Live Auto-Save Status">● Saved</span>
+          <span id="preview-save-indicator" class="autosave-indicator not-saved" title="Live Auto-Save Status">○ Not Saved</span>
         </div>
 
         <div style="display: flex; align-items: center; gap: 8px;">
@@ -2317,7 +2317,7 @@
       </div>
       <div class="app-modal-footer">
         <button type="button" class="btn btn-outline" onclick="app.closeAddPhotoModal()">Cancel</button>
-        <button type="button" class="btn btn-primary" onclick="app.confirmAttachModalPhoto()">
+        <button type="button" class="btn btn-primary" id="btn-attach-modal-photo" onclick="app.confirmAttachModalPhoto()">
           ✓ Attach Photo to Report
         </button>
       </div>
@@ -2886,12 +2886,12 @@
   <!-- APPLICATION SCRIPTS -->
   <script src="js/diagrams.js?v=3.1.1"></script>
   <script src="js/camera-manager.js?v=3.1.1"></script>
-  <script src="js/photo-manager.js?v=3.2.2"></script>
+  <script src="js/photo-manager.js?v=3.2.3"></script>
   <script src="js/sample-data.js?v=3.1.1"></script>
   <script src="js/logo-data.js?v=3.1.1"></script>
-  <script src="js/report-template.js?v=3.1.5"></script>
+  <script src="js/report-template.js?v=3.1.6"></script>
   <script src="js/pdf-exporter.js?v=3.2.2"></script>
-  <script src="js/app.js?v=3.2.7"></script>
+  <script src="js/app.js?v=3.2.8"></script>
 
 </body>
 </html>

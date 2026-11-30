@@ -4870,6 +4870,11 @@ body.is-reviewer .nav-admin-only {
 .workspace-main {
   transition: margin-left 0.22s cubic-bezier(0.4, 0, 0.2, 1), width 0.22s cubic-bezier(0.4, 0, 0.2, 1);
   touch-action: pan-x pan-y;
+  overflow-anchor: none;
+}
+
+.workspace-section {
+  overflow-anchor: none;
 }
 
 .workspace-header {
@@ -5001,8 +5006,16 @@ body.is-reviewer .nav-admin-only {
 .autosave-indicator {
   font-size: 12px;
   font-weight: 600;
-  color: #6fe3b0;
+  color: #b8c5ea;
   gap: 5px;
+}
+
+.autosave-indicator.not-saved {
+  color: #b8c5ea;
+}
+
+.autosave-indicator.unsaved {
+  color: #fcd34d;
 }
 
 .autosave-indicator.saved {

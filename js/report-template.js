@@ -59,8 +59,11 @@ class ReportTemplate {
   static renderFullReport(data) {
     if (!data) return '<div style="padding: 20px; color: #dc2626; font-weight: 700; text-align: center;">No report data loaded.</div>';
 
-    // 1. Process uploaded photos for Photo Evidence section (Exclude only Report Info Cover Photo)
-    const uploadedPhotos = (data.photos || []).filter(p => {
+    // 1. Process uploaded photos for Photo Evidence section (Exclude only Report Info Cover Photo, deduplicate by photoId)
+    const rawPhotos = (typeof PhotoManager !== 'undefined' && typeof PhotoManager.deduplicatePhotosById === 'function')
+      ? PhotoManager.deduplicatePhotosById(data.photos || [])
+      : (data.photos || []);
+    const uploadedPhotos = rawPhotos.filter(p => {
       if (!p || !p.url || typeof p.url !== 'string' || p.url.trim().length === 0) return false;
       if (p.slotId === 'slot_gearbox_cover' || p.sectionId === 'report-info') return false;
       return true;

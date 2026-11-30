@@ -345,21 +345,55 @@ const PhotoManager = {
   },
 
   // Helper: Attach or replace photo linked to an item record
+  _photoIdSeq: 0,
+
+  generateUniquePhotoId() {
+    this._photoIdSeq = (this._photoIdSeq || 0) + 1;
+    return `p_${Date.now()}_${this._photoIdSeq}_${Math.random().toString(36).substring(2, 7)}`;
+  },
+
+  deduplicatePhotosById(photos) {
+    if (!Array.isArray(photos)) return [];
+    const seen = new Map();
+    const out = [];
+    for (const p of photos) {
+      if (!p) continue;
+      const key = p.photoId || p.id || null;
+      if (!key) {
+        out.push(p);
+        continue;
+      }
+      if (seen.has(key)) {
+        const idx = seen.get(key);
+        const existing = out[idx];
+        // Keep whichever copy has populated URL metadata without adding a duplicate entry
+        if ((!existing.url || existing.url.trim().length === 0) && p.url && p.url.trim().length > 0) {
+          out[idx] = { ...existing, ...p };
+        }
+        continue;
+      }
+      seen.set(key, out.length);
+      out.push(p);
+    }
+    return out;
+  },
+
   attachPhotoToItem(report, photoMeta, allowMultiple = false) {
     if (!report.photos) report.photos = [];
+    report.photos = this.deduplicatePhotosById(report.photos);
     const itemId = photoMeta.inspectionItemId || photoMeta.slotId;
-    
+
     // Check if replacing existing photo by specific photoId
     let existingIndex = -1;
     if (photoMeta.photoId) {
-      existingIndex = report.photos.findIndex(p => p && p.photoId === photoMeta.photoId);
+      existingIndex = report.photos.findIndex(p => p && (p.photoId === photoMeta.photoId || p.id === photoMeta.photoId));
     } else if (!allowMultiple) {
       existingIndex = report.photos.findIndex(p => p && (p.inspectionItemId === itemId || (itemId && p.slotId === itemId)));
     }
-    
-    const photoId = (existingIndex >= 0 && (report.photos[existingIndex].photoId || report.photos[existingIndex].id)) 
-      ? (report.photos[existingIndex].photoId || report.photos[existingIndex].id) 
-      : (photoMeta.photoId || photoMeta.id || 'p_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9));
+
+    const photoId = (existingIndex >= 0 && (report.photos[existingIndex].photoId || report.photos[existingIndex].id))
+      ? (report.photos[existingIndex].photoId || report.photos[existingIndex].id)
+      : (photoMeta.photoId || photoMeta.id || this.generateUniquePhotoId());
 
     const nextOrderIndex = (existingIndex >= 0 && typeof report.photos[existingIndex].orderIndex === 'number')
       ? report.photos[existingIndex].orderIndex
@@ -525,7 +559,8 @@ const PhotoManager = {
   populateSamplePhotos(report) {
     if (!report.photos) report.photos = [];
     report.photos.forEach((p, idx) => {
-      if (!p.id) p.id = p.photoId || p.slotId || p.inspectionItemId || ('p_' + (idx + 1) + '_' + Date.now());
+      if (!p) return;
+      if (!p.id) p.id = p.photoId || p.slotId || p.inspectionItemId || this.generateUniquePhotoId();
       if (!p.photoId) p.photoId = p.id;
       if (!p.inspectionItemId && p.slotId) p.inspectionItemId = p.slotId;
       if (!p.slotId && p.inspectionItemId) p.slotId = p.inspectionItemId;
@@ -533,6 +568,7 @@ const PhotoManager = {
       if (!p.label) p.label = this.getPhotoDisplayName(p, report.customSlots || []);
       if (!p.pointName) p.pointName = p.label;
     });
+    report.photos = this.deduplicatePhotosById(report.photos);
   }
 };
 

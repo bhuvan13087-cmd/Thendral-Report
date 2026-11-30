@@ -204,6 +204,11 @@ class DashboardApp {
     this.zoomLevel = 1.0;
     this.saveTimeout = null;
     this.modalPhotoBase64 = null;
+    this._editGeneration = 0;
+    this._navSeq = 0;
+    this._photoPreviewSeq = 0;
+    this._isAttachingModalPhoto = false;
+    this._isBatchUploading = false;
 
     // Live PDF Preview Inline Editing state
     this.isEditPreviewMode = false;
@@ -215,6 +220,9 @@ class DashboardApp {
 
   async init() {
     try {
+      if (typeof history !== 'undefined' && 'scrollRestoration' in history) {
+        history.scrollRestoration = 'manual';
+      }
       if (typeof firebaseService === 'undefined') {
         await this.loadInitialData();
         this.renderWorkspace();
@@ -771,6 +779,8 @@ class DashboardApp {
     }
 
     // 3. If no draft exists for this user, generate a pristine clean blank report with global atomic number
+    const isRestoredFromCloud = !!(cloudDraft && (cloudDraft.reportData || cloudDraft.data));
+    const isRestoredFromLocalSaved = !isRestoredFromCloud && !!loadedData;
     if (!loadedData) {
       console.log(`[DRAFT_05_CLEAN_INIT] Initializing fresh clean blank report for UID: ${uid}`);
       loadedData = JSON.parse(JSON.stringify(SAMPLE_REPORTS.clean_blank_report));
@@ -843,6 +853,9 @@ class DashboardApp {
 
     ThendralReportStore.sanitizeReportData(this.currentData);
     PhotoManager.populateSamplePhotos(this.currentData);
+    this._editGeneration++;
+    clearTimeout(this.saveTimeout);
+    this.setSaveStatus(isRestoredFromCloud ? 'saved' : 'not_saved');
 
     // 7. Render UI
     this.renderWorkspace();
@@ -851,6 +864,7 @@ class DashboardApp {
   }
 
   async loadInitialData() {
+    let restoredLocal = false;
     // 1. Try to restore active report from local IndexedDB (ReportDB)
     const activeId = localStorage.getItem('thendral_active_report_id');
     if (activeId && !this.currentData) {
@@ -859,6 +873,7 @@ class DashboardApp {
         if (dbRecord && (dbRecord.reportData || dbRecord.data)) {
           this.currentData = dbRecord.reportData || dbRecord.data;
           this.currentReportId = dbRecord.id || dbRecord.reportId || activeId;
+          restoredLocal = true;
         }
       } catch (e) {
         console.warn('ReportDB active report restore notice in loadInitialData:', e);
@@ -871,6 +886,7 @@ class DashboardApp {
       if (saved) {
         try {
           this.currentData = JSON.parse(saved);
+          restoredLocal = true;
         } catch (e) {}
       }
     }
@@ -882,6 +898,7 @@ class DashboardApp {
         if (allReps && allReps.length > 0 && (allReps[0].reportData || allReps[0].data)) {
           this.currentData = allReps[0].reportData || allReps[0].data;
           this.currentReportId = allReps[0].id || allReps[0].reportId;
+          restoredLocal = true;
         }
       } catch (e) {}
     }
@@ -917,6 +934,9 @@ class DashboardApp {
     await this.hydrateReportPhotosFromDB(this.currentData, activeReportId, activeUid);
     // 6. Ensure non-empty photos are saved in PhotoDB with UID & reportId attribution
     await this._persistReportPhotosToLocalDB(this.currentData, activeReportId, activeUid);
+    this._editGeneration++;
+    clearTimeout(this.saveTimeout);
+    this.setSaveStatus('not_saved');
   }
 
   async hydrateReportPhotosFromDB(data, reportId = null, uid = null) {
@@ -1199,6 +1219,9 @@ class DashboardApp {
 
   async executeConfirmedSave() {
     this.closeSaveModal();
+    clearTimeout(this.saveTimeout);
+    this._editGeneration = (this._editGeneration || 0) + 1;
+    const saveGen = this._editGeneration;
     this.setSaveStatus('saving');
     this.syncFormToCurrentData();
 
@@ -1215,7 +1238,7 @@ class DashboardApp {
         return;
       }
 
-      this.setSaveStatus('saved');
+      this.setSaveStatus(saveGen === this._editGeneration ? 'saved' : 'unsaved');
       this.renderPreview();
       if (this.currentSection === 'step-history') {
         this.renderHistorySection();
@@ -1330,19 +1353,19 @@ class DashboardApp {
 
     const SECTION_MAP = {
       'step-report-asset': { target: 'step-report-asset', anchor: null },
-      'step-report-details': { target: 'step-report-asset', anchor: 'card-report-details' },
+      'step-report-details': { target: 'step-report-asset', anchor: null },
       'step-job-turbine': { target: 'step-report-asset', anchor: 'card-customer-site' },
       'step-technical-inspection': { target: 'step-technical-inspection', anchor: null },
-      'step-lubrication': { target: 'step-technical-inspection', anchor: 'card-lubrication' },
+      'step-lubrication': { target: 'step-technical-inspection', anchor: null },
       'step-bearings': { target: 'step-technical-inspection', anchor: 'card-bearings' },
       'step-gears': { target: 'step-technical-inspection', anchor: 'card-gears' },
       'step-inspections': { target: 'step-technical-inspection', anchor: 'card-inspections' },
       'step-finalize-report': { target: 'step-finalize-report', anchor: null },
-      'step-photos': { target: 'step-finalize-report', anchor: 'card-photos' },
+      'step-photos': { target: 'step-finalize-report', anchor: null },
       'step-findings-signoff': { target: 'step-finalize-report', anchor: 'card-findings-signoff' },
       'step-review-release': { target: 'step-finalize-report', anchor: 'card-review-release' },
       'step-appendix': { target: 'step-finalize-report', anchor: 'card-appendix' },
-      'step-history': { target: 'step-history', anchor: 'step-history' },
+      'step-history': { target: 'step-history', anchor: null },
       'step-users': { target: 'step-users', anchor: null }
     };
 
@@ -1362,6 +1385,8 @@ class DashboardApp {
 
     const targetSectionId = this.sections.includes(resolved.target) ? resolved.target : this.sections[0];
     this.currentSection = targetSectionId;
+    this._navSeq = (this._navSeq || 0) + 1;
+    const navSeq = this._navSeq;
     try {
       sessionStorage.setItem('thendral_active_section', targetSectionId);
     } catch (e) {
@@ -1371,6 +1396,26 @@ class DashboardApp {
     // Close mobile drawer if open
     this.closeSidebar();
 
+    // Prevent browser focus restoration from dragging scroll down into old section bounds
+    try {
+      if (document.activeElement && typeof document.activeElement.blur === 'function' && document.activeElement !== document.body) {
+        document.activeElement.blur();
+      }
+    } catch (e) {}
+
+    // Reset all active scroll containers synchronously before paint
+    const resetTop = () => {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+      const mainEl = document.querySelector('.workspace-main');
+      if (mainEl) mainEl.scrollTop = 0;
+    };
+
+    if (!resolved.anchor) {
+      resetTop();
+    }
+
     // Toggle Section visibility
     document.querySelectorAll('.workspace-section').forEach(sec => {
       sec.classList.remove('active');
@@ -1378,19 +1423,26 @@ class DashboardApp {
     const target = document.getElementById(targetSectionId);
     if (target) {
       target.classList.add('active');
-      requestAnimationFrame(() => {
-        if (resolved.anchor && resolved.anchor !== targetSectionId) {
+      if (!resolved.anchor) {
+        resetTop();
+        requestAnimationFrame(() => {
+          if (navSeq === this._navSeq) resetTop();
+        });
+      } else {
+        resetTop();
+        requestAnimationFrame(() => {
+          if (navSeq !== this._navSeq) return;
           const anchorEl = document.getElementById(resolved.anchor);
           if (anchorEl) {
             const headerEl = document.querySelector('.workspace-header');
             const headerH = headerEl ? headerEl.getBoundingClientRect().height : 48;
             const targetTop = window.scrollY + anchorEl.getBoundingClientRect().top - headerH - 14;
-            window.scrollTo({ top: Math.max(0, targetTop), behavior: 'auto' });
-            return;
+            window.scrollTo({ top: Math.max(0, targetTop), left: 0, behavior: 'auto' });
+          } else {
+            resetTop();
           }
-        }
-        window.scrollTo({ top: 0, behavior: 'auto' });
-      });
+        });
+      }
     }
 
     // Update Navigation item active classes
@@ -1409,13 +1461,18 @@ class DashboardApp {
     this.updateBottomStepper();
     this.updateSectionIndicators();
 
-    // If switching to Finalize section, History, or Users, trigger corresponding renderers
+    // Trigger dynamic dashboard renderers and enforce top scroll after async data finishes (for top-anchored dashboards)
     if (targetSectionId === 'step-finalize-report') {
       this.renderReviewSection();
+      if (!resolved.anchor) resetTop();
     } else if (targetSectionId === 'step-history') {
-      this.renderHistorySection();
+      Promise.resolve(this.renderHistorySection()).then(() => {
+        if (navSeq === this._navSeq && !resolved.anchor) resetTop();
+      });
     } else if (targetSectionId === 'step-users') {
-      this.renderUsersSection();
+      Promise.resolve(this.renderUsersSection()).then(() => {
+        if (navSeq === this._navSeq && !resolved.anchor) resetTop();
+      });
     }
   }
 
@@ -2028,6 +2085,9 @@ class DashboardApp {
     await this._persistReportPhotosToLocalDB(this.currentData, this.currentReportId, uid);
 
     this.saveDraftToLocalStorage(this.currentData, this.currentUser?.uid);
+    this._editGeneration++;
+    clearTimeout(this.saveTimeout);
+    this.setSaveStatus('saved');
 
     this.renderWorkspace();
     this.renderPreview();
@@ -3412,9 +3472,13 @@ class DashboardApp {
       targetPhotoId: targetPhotoId
     };
 
+    this._photoPreviewSeq = (this._photoPreviewSeq || 0) + 1;
+    this._isAttachingModalPhoto = false;
     this.modalPhotoBase64 = null;
     this.modalPhotoBase64List = [];
     const modal = document.getElementById('add-photo-modal');
+    const attachBtn = document.getElementById('btn-attach-modal-photo');
+    if (attachBtn) attachBtn.disabled = false;
     const fileInput = document.getElementById('modal-photo-file-input');
     const previewWrap = document.getElementById('modal-photo-preview-wrap');
     const previewImg = document.getElementById('modal-photo-preview-img');
@@ -3593,9 +3657,13 @@ class DashboardApp {
   // Open Modal to Add / Attach Photo (General Hub)
   openAddPhotoModal(prefillSlotId = null) {
     this.activePhotoTarget = null;
+    this._photoPreviewSeq = (this._photoPreviewSeq || 0) + 1;
+    this._isAttachingModalPhoto = false;
     this.modalPhotoBase64 = null;
     this.modalPhotoBase64List = [];
     const modal = document.getElementById('add-photo-modal');
+    const attachBtn = document.getElementById('btn-attach-modal-photo');
+    if (attachBtn) attachBtn.disabled = false;
     const fileInput = document.getElementById('modal-photo-file-input');
     const previewWrap = document.getElementById('modal-photo-preview-wrap');
     const previewImg = document.getElementById('modal-photo-preview-img');
@@ -3625,6 +3693,10 @@ class DashboardApp {
     const modal = document.getElementById('add-photo-modal');
     if (modal) modal.classList.remove('active');
     this.activePhotoTarget = null;
+    this._photoPreviewSeq = (this._photoPreviewSeq || 0) + 1;
+    this._isAttachingModalPhoto = false;
+    const attachBtn = document.getElementById('btn-attach-modal-photo');
+    if (attachBtn) attachBtn.disabled = false;
 
     // MEMORY CLEANUP: Clear any pending base64 buffers and inputs
     this.modalPhotoBase64 = null;
@@ -3678,19 +3750,27 @@ class DashboardApp {
     const files = (fileOrFiles instanceof FileList || Array.isArray(fileOrFiles)) ? Array.from(fileOrFiles) : [fileOrFiles];
     if (files.length === 0) return;
 
+    const seq = ++this._photoPreviewSeq;
+    const attachBtn = document.getElementById('btn-attach-modal-photo');
+    if (attachBtn) attachBtn.disabled = true;
+
     try {
       if (files.length > 4) {
         this.showToast(`⏳ Optimizing ${files.length} photos...`);
       }
-      this.modalPhotoBase64List = [];
+      const processed = [];
       for (let i = 0; i < files.length; i++) {
+        if (seq !== this._photoPreviewSeq) return;
         const b64 = await PhotoManager.processImageFile(files[i]);
-        this.modalPhotoBase64List.push(b64);
+        if (seq !== this._photoPreviewSeq) return;
+        processed.push(b64);
         if (i % 3 === 2) {
           await new Promise(resolve => setTimeout(resolve, 0));
         }
       }
-      this.modalPhotoBase64 = this.modalPhotoBase64List[0];
+      if (seq !== this._photoPreviewSeq) return;
+      this.modalPhotoBase64List = processed;
+      this.modalPhotoBase64 = processed[0];
 
       const previewWrap = document.getElementById('modal-photo-preview-wrap');
       const previewImg = document.getElementById('modal-photo-preview-img');
@@ -3702,45 +3782,112 @@ class DashboardApp {
       }
     } catch (e) {
       alert('Failed to process image file(s).');
+    } finally {
+      if (seq === this._photoPreviewSeq && attachBtn) {
+        attachBtn.disabled = false;
+      }
     }
   }
 
   async confirmAttachModalPhoto() {
-    const b64List = (this.modalPhotoBase64List && this.modalPhotoBase64List.length > 0) ? this.modalPhotoBase64List : (this.modalPhotoBase64 ? [this.modalPhotoBase64] : []);
+    if (this._isAttachingModalPhoto) return;
+    const b64List = (this.modalPhotoBase64List && this.modalPhotoBase64List.length > 0) ? this.modalPhotoBase64List.slice() : (this.modalPhotoBase64 ? [this.modalPhotoBase64] : []);
     if (b64List.length === 0) {
       alert('Please select an image file first.');
       return;
     }
 
-    const uid = this.currentUser?.uid || this.currentData?.createdByUid || '';
-    const captionVal = (document.getElementById('modal-photo-caption')?.value || '').trim();
-    const timestamp = CameraManager.getFormattedTimestamp ? CameraManager.getFormattedTimestamp() : new Date().toLocaleString('en-GB');
+    this._isAttachingModalPhoto = true;
+    const attachBtn = document.getElementById('btn-attach-modal-photo');
+    if (attachBtn) attachBtn.disabled = true;
 
-    if (this.activePhotoTarget) {
-      // Row-Level Photo Target (Bearings, Gears, etc.)
-      const isTargetEdit = !this.activePhotoTarget.isNew && this.activePhotoTarget.targetPhotoId;
+    try {
+      const uid = this.currentUser?.uid || this.currentData?.createdByUid || '';
+      const captionVal = (document.getElementById('modal-photo-caption')?.value || '').trim();
+      const timestamp = CameraManager.getFormattedTimestamp ? CameraManager.getFormattedTimestamp() : new Date().toLocaleString('en-GB');
+
+      if (this.activePhotoTarget) {
+        // Row-Level Photo Target (Bearings, Gears, etc.)
+        const isTargetEdit = !this.activePhotoTarget.isNew && this.activePhotoTarget.targetPhotoId;
+        const targetLabel = this.activePhotoTarget.label;
+
+        for (let i = 0; i < b64List.length; i++) {
+          const photoMeta = {
+            photoId: (isTargetEdit && i === 0) ? this.activePhotoTarget.targetPhotoId : PhotoManager.generateUniquePhotoId(),
+            reportId: this.currentReportId,
+            createdByUid: uid,
+            sectionId: this.activePhotoTarget.sectionId,
+            inspectionItemId: this.activePhotoTarget.itemId,
+            slotId: this.activePhotoTarget.itemId,
+            category: this.activePhotoTarget.sectionId === 'bearing-condition' ? 'Bearing Condition' : this.activePhotoTarget.sectionId === 'gear-condition' ? 'Gear Condition' : this.activePhotoTarget.sectionId === 'lubrication' ? 'Lubrication' : 'Turbine Identification',
+            label: targetLabel,
+            pointName: targetLabel,
+            caption: (b64List.length > 1) ? `${captionVal || this.activePhotoTarget.defaultCaption || targetLabel} (${i + 1}/${b64List.length})` : (captionVal || this.activePhotoTarget.defaultCaption || targetLabel),
+            url: b64List[i],
+            timestamp: timestamp
+          };
+
+          const attached = PhotoManager.attachPhotoToItem(this.currentData, photoMeta, true);
+          await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
+        }
+
+        this.closeAddPhotoModal();
+        this._photosDirty = true;
+        this.renderBearingsTable();
+        this.renderGearsTable();
+        this.renderAuxiliaryTables();
+        this.renderSectionPhotos();
+        this.renderPhotoGrid();
+        this.debouncedSaveAndRender(false);
+        this.updateSectionIndicators();
+        this.showToast(`✓ Attached ${b64List.length} photo(s) to ${targetLabel}`);
+        return;
+      }
+
+      // General Category / Custom Photo
+      const cat = document.getElementById('modal-photo-category-select')?.value || 'Custom';
+      let slotId, label, caption;
+
+      if (cat === 'Custom') {
+        const customTitle = (document.getElementById('modal-photo-custom-title')?.value || '').trim() || 'Custom Inspection Point';
+        slotId = 'custom_' + Date.now();
+        label = customTitle;
+        caption = captionVal || customTitle;
+
+        if (!this.currentData.customSlots) this.currentData.customSlots = [];
+        this.currentData.customSlots.push({
+          id: slotId,
+          category: 'Custom',
+          tag: `CUSTOM_${this.currentData.customSlots.length + 1}`,
+          label: customTitle,
+          defaultCaption: caption,
+          isCustom: true
+        });
+      } else {
+        slotId = document.getElementById('modal-photo-slot-select')?.value || 'slot_general';
+        const slot = PhotoManager.getSlotById(slotId, this.currentData.customSlots || []);
+        label = slot ? slot.label : 'Inspection Point';
+        caption = captionVal || (slot ? slot.defaultCaption : 'Inspection Photo');
+      }
 
       for (let i = 0; i < b64List.length; i++) {
-        const photoMeta = {
-          photoId: (isTargetEdit && i === 0) ? this.activePhotoTarget.targetPhotoId : undefined,
+        const newRecord = {
+          photoId: PhotoManager.generateUniquePhotoId(),
           reportId: this.currentReportId,
           createdByUid: uid,
-          sectionId: this.activePhotoTarget.sectionId,
-          inspectionItemId: this.activePhotoTarget.itemId,
-          slotId: this.activePhotoTarget.itemId,
-          category: this.activePhotoTarget.sectionId === 'bearing-condition' ? 'Bearing Condition' : this.activePhotoTarget.sectionId === 'gear-condition' ? 'Gear Condition' : this.activePhotoTarget.sectionId === 'lubrication' ? 'Lubrication' : 'Turbine Identification',
-          label: this.activePhotoTarget.label,
-          pointName: this.activePhotoTarget.label,
-          caption: (b64List.length > 1) ? `${captionVal || this.activePhotoTarget.defaultCaption || this.activePhotoTarget.label} (${i + 1}/${b64List.length})` : (captionVal || this.activePhotoTarget.defaultCaption || this.activePhotoTarget.label),
+          sectionId: 'general',
+          inspectionItemId: slotId,
+          category: cat,
+          label: label,
+          pointName: label,
+          caption: (b64List.length > 1) ? `${caption} (${i + 1}/${b64List.length})` : caption,
           url: b64List[i],
           timestamp: timestamp
         };
 
-        const attached = PhotoManager.attachPhotoToItem(this.currentData, photoMeta, true);
+        const attached = PhotoManager.attachPhotoToItem(this.currentData, newRecord, true);
         await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
       }
-
-      const targetLabel = this.activePhotoTarget.label;
 
       this.closeAddPhotoModal();
       this._photosDirty = true;
@@ -3751,117 +3898,71 @@ class DashboardApp {
       this.renderPhotoGrid();
       this.debouncedSaveAndRender(false);
       this.updateSectionIndicators();
-      this.showToast(`✓ Attached ${b64List.length} photo(s) to ${targetLabel}`);
-      return;
+      this.showToast(`✓ Attached ${b64List.length} photo(s) to ${label}`);
+    } finally {
+      this._isAttachingModalPhoto = false;
+      if (attachBtn) attachBtn.disabled = false;
     }
-
-    // General Category / Custom Photo
-    const cat = document.getElementById('modal-photo-category-select')?.value || 'Custom';
-    let slotId, label, caption;
-
-    if (cat === 'Custom') {
-      const customTitle = (document.getElementById('modal-photo-custom-title')?.value || '').trim() || 'Custom Inspection Point';
-      slotId = 'custom_' + Date.now();
-      label = customTitle;
-      caption = captionVal || customTitle;
-
-      if (!this.currentData.customSlots) this.currentData.customSlots = [];
-      this.currentData.customSlots.push({
-        id: slotId,
-        category: 'Custom',
-        tag: `CUSTOM_${this.currentData.customSlots.length + 1}`,
-        label: customTitle,
-        defaultCaption: caption,
-        isCustom: true
-      });
-    } else {
-      slotId = document.getElementById('modal-photo-slot-select')?.value || 'slot_general';
-      const slot = PhotoManager.getSlotById(slotId, this.currentData.customSlots || []);
-      label = slot ? slot.label : 'Inspection Point';
-      caption = captionVal || (slot ? slot.defaultCaption : 'Inspection Photo');
-    }
-
-    for (let i = 0; i < b64List.length; i++) {
-      const newRecord = {
-        reportId: this.currentReportId,
-        createdByUid: uid,
-        sectionId: 'general',
-        inspectionItemId: slotId,
-        category: cat,
-        label: label,
-        pointName: label,
-        caption: (b64List.length > 1) ? `${caption} (${i + 1}/${b64List.length})` : caption,
-        url: b64List[i],
-        timestamp: timestamp
-      };
-
-      const attached = PhotoManager.attachPhotoToItem(this.currentData, newRecord, true);
-      await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
-    }
-
-    this.closeAddPhotoModal();
-    this._photosDirty = true;
-    this.renderBearingsTable();
-    this.renderGearsTable();
-    this.renderAuxiliaryTables();
-    this.renderPhotoGrid();
-    this.debouncedSaveAndRender(false);
-    this.updateSectionIndicators();
-    this.showToast(`✓ Attached ${b64List.length} photo(s) to ${label}`);
   }
 
   // Batch Upload Multiple Inspection Photos
   async handleBatchUpload(fileList) {
-    if (!fileList || fileList.length === 0) return;
+    if (this._isBatchUploading || !fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
-    this.showToast(`⏳ Processing ${files.length} photo(s)...`);
-
-    const uid = this.currentUser?.uid || this.currentData?.createdByUid || '';
-    const timestamp = CameraManager.getFormattedTimestamp ? CameraManager.getFormattedTimestamp() : new Date().toLocaleString('en-GB');
-    const addedPhotos = [];
-
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      try {
-        const base64 = await PhotoManager.processImageFile(file);
-        const cleanName = file.name ? file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ') : `Photo ${i + 1}`;
-        const photoMeta = {
-          reportId: this.currentReportId,
-          createdByUid: uid,
-          sectionId: 'general',
-          category: 'Custom',
-          label: cleanName,
-          pointName: cleanName,
-          caption: cleanName,
-          url: base64,
-          timestamp: timestamp
-        };
-
-        const attached = PhotoManager.attachPhotoToItem(this.currentData, photoMeta, true);
-        await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
-        addedPhotos.push(attached);
-
-        if (i % 3 === 2) {
-          await new Promise(resolve => setTimeout(resolve, 0));
-        }
-      } catch (err) {
-        console.error('Error processing batch image file:', file.name, err);
-      }
-    }
-
     const batchInput = document.getElementById('batch-photo-input');
     if (batchInput) batchInput.value = '';
 
-    this._photosDirty = true;
+    this._isBatchUploading = true;
+    this.showToast(`⏳ Processing ${files.length} photo(s)...`);
 
-    this.renderBearingsTable();
-    this.renderGearsTable();
-    this.renderAuxiliaryTables();
-    this.renderSectionPhotos();
-    this.renderPhotoGrid();
-    this.debouncedSaveAndRender(false);
-    this.updateSectionIndicators();
-    this.showToast(`✓ Added ${addedPhotos.length} photo(s) locally`);
+    try {
+      const uid = this.currentUser?.uid || this.currentData?.createdByUid || '';
+      const timestamp = CameraManager.getFormattedTimestamp ? CameraManager.getFormattedTimestamp() : new Date().toLocaleString('en-GB');
+      const addedPhotos = [];
+
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        try {
+          const base64 = await PhotoManager.processImageFile(file);
+          const cleanName = file.name ? file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ') : `Photo ${i + 1}`;
+          const photoMeta = {
+            photoId: PhotoManager.generateUniquePhotoId(),
+            reportId: this.currentReportId,
+            createdByUid: uid,
+            sectionId: 'general',
+            category: 'Custom',
+            label: cleanName,
+            pointName: cleanName,
+            caption: cleanName,
+            url: base64,
+            timestamp: timestamp
+          };
+
+          const attached = PhotoManager.attachPhotoToItem(this.currentData, photoMeta, true);
+          await this._savePhotoToLocalDB(attached, this.currentReportId, uid);
+          addedPhotos.push(attached);
+
+          if (i % 3 === 2) {
+            await new Promise(resolve => setTimeout(resolve, 0));
+          }
+        } catch (err) {
+          console.error('Error processing batch image file:', file.name, err);
+        }
+      }
+
+      this._photosDirty = true;
+
+      this.renderBearingsTable();
+      this.renderGearsTable();
+      this.renderAuxiliaryTables();
+      this.renderSectionPhotos();
+      this.renderPhotoGrid();
+      this.debouncedSaveAndRender(false);
+      this.updateSectionIndicators();
+      this.showToast(`✓ Added ${addedPhotos.length} photo(s) locally`);
+    } finally {
+      this._isBatchUploading = false;
+    }
   }
 
   // Real-Time Camera Snap & Attach Handler
@@ -4450,18 +4551,24 @@ class DashboardApp {
   }
 
   debouncedSaveAndRender(shouldRenderPreview = true) {
-    this.setSaveStatus('saving');
+    this._editGeneration = (this._editGeneration || 0) + 1;
+    const scheduledGen = this._editGeneration;
+    this.setSaveStatus('unsaved');
     clearTimeout(this.saveTimeout);
     // 600ms debounce prevents CPU and memory exhaustion while typing
     this.saveTimeout = setTimeout(async () => {
+      if (scheduledGen !== this._editGeneration) return;
+      this.setSaveStatus('saving');
       try {
         this.saveDraftToLocalStorage(this.currentData, this.currentUser?.uid);
         const result = await this.syncActiveReportToDB(null, { waitForPhotos: false });
         const isAuthUser = !!(window.firebaseService && window.firebaseService.currentUser);
         if (isAuthUser && (!result || !result.cloudSynced)) {
           this.setSaveStatus('error');
-        } else {
+        } else if (scheduledGen === this._editGeneration) {
           this.setSaveStatus('saved');
+        } else {
+          this.setSaveStatus('unsaved');
         }
 
         // CRITICAL MEMORY OPTIMIZATION: Only render preview if explicitly requested AND modal is active
@@ -4480,18 +4587,31 @@ class DashboardApp {
   setSaveStatus(status) {
     const indicator = document.getElementById('hdr-autosave-indicator');
     const text = document.getElementById('hdr-autosave-text');
-    if (!indicator || !text) return;
-
-    if (status === 'saving') {
-      indicator.className = 'autosave-indicator saving';
-      text.innerText = 'Saving...';
-    } else if (status === 'unsaved' || status === 'error') {
-      indicator.className = 'autosave-indicator saving';
-      text.innerText = 'Save Failed — Retry';
-    } else {
-      indicator.className = 'autosave-indicator saved';
-      text.innerText = 'Draft Saved';
+    const dot = indicator ? indicator.querySelector('.autosave-dot') : null;
+    if (indicator && text) {
+      if (status === 'not_saved' || status === 'no_changes' || status === 'idle') {
+        indicator.className = 'autosave-indicator not-saved';
+        if (dot) dot.textContent = '○';
+        text.innerText = 'Not Saved';
+      } else if (status === 'unsaved') {
+        indicator.className = 'autosave-indicator unsaved';
+        if (dot) dot.textContent = '●';
+        text.innerText = 'Unsaved Changes';
+      } else if (status === 'saving') {
+        indicator.className = 'autosave-indicator saving';
+        if (dot) dot.textContent = '●';
+        text.innerText = 'Saving...';
+      } else if (status === 'error' || status === 'failed') {
+        indicator.className = 'autosave-indicator error';
+        if (dot) dot.textContent = '!';
+        text.innerText = 'Save Failed';
+      } else {
+        indicator.className = 'autosave-indicator saved';
+        if (dot) dot.textContent = '✓';
+        text.innerText = 'All Changes Saved';
+      }
     }
+    this.setPreviewSaveStatus(status);
   }
 
   // ==========================================
@@ -4590,7 +4710,11 @@ class DashboardApp {
       }
 
       this.currentReportId = newReportId;
-      await this.syncActiveReportToDB('Draft');
+      this._editGeneration++;
+      clearTimeout(this.saveTimeout);
+      const res = await this.syncActiveReportToDB('Draft');
+      const isAuthUser = !!(window.firebaseService && window.firebaseService.currentUser);
+      this.setSaveStatus((isAuthUser && (!res || !res.cloudSynced)) ? 'error' : 'saved');
 
       this.saveDraftToLocalStorage(this.currentData, this.currentUser?.uid);
       this.closeTemplateModal();
@@ -4653,8 +4777,14 @@ class DashboardApp {
       this.currentData.generalInfo.reportReviewer = '';
 
       this.currentReportId = newReportId;
+      this._editGeneration++;
+      clearTimeout(this.saveTimeout);
       if (!skipInitialCloudSave) {
-        await this.syncActiveReportToDB('Draft');
+        const res = await this.syncActiveReportToDB('Draft');
+        const isAuth = !!(window.firebaseService && window.firebaseService.currentUser);
+        this.setSaveStatus((isAuth && (!res || !res.cloudSynced)) ? 'not_saved' : 'saved');
+      } else {
+        this.setSaveStatus('not_saved');
       }
 
       this.saveDraftToLocalStorage(this.currentData, this.currentUser?.uid);
@@ -5195,12 +5325,21 @@ class DashboardApp {
   setPreviewSaveStatus(status) {
     const indicator = document.getElementById('preview-save-indicator');
     if (!indicator) return;
-    if (status === 'saving') {
+    if (status === 'not_saved' || status === 'no_changes' || status === 'idle') {
+      indicator.className = 'autosave-indicator not-saved';
+      indicator.innerHTML = '<span>○</span> Not Saved';
+    } else if (status === 'unsaved') {
+      indicator.className = 'autosave-indicator unsaved';
+      indicator.innerHTML = '<span>●</span> Unsaved Changes';
+    } else if (status === 'saving') {
       indicator.className = 'autosave-indicator saving';
       indicator.innerHTML = '<span>●</span> Saving...';
+    } else if (status === 'error' || status === 'failed') {
+      indicator.className = 'autosave-indicator error';
+      indicator.innerHTML = '<span>!</span> Save Failed';
     } else {
       indicator.className = 'autosave-indicator saved';
-      indicator.innerHTML = '<span>●</span> Saved';
+      indicator.innerHTML = '<span>✓</span> All Changes Saved';
     }
   }
 
