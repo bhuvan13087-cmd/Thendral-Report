@@ -4,8 +4,8 @@
   "description": "Production-Grade Wind Turbine Service Report & Borescope Inspection PDF Generator",
   "main": "index.html",
   "scripts": {
-    "start": "python3 -m http.server 8080",
-    "dev": "python3 -m http.server 8080",
+    "start": "node server.js",
+    "dev": "node server.js",
     "build": "echo 'Production static site ready'"
   },
   "keywords": [
@@ -19,6 +19,7 @@
   "author": "Thendral Wind Power Services",
   "license": "MIT",
   "dependencies": {
+    "firebase-admin": "^13.10.0",
     "ws": "^8.21.3"
   }
 }

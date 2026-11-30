@@ -10,6 +10,9 @@
 service-account*.json
 *-service-account.json
 firebase-admin-*.json
+*-firebase-adminsdk-*.json
+*adminsdk*.json
+credentials/
 google-services.json
 GoogleService-Info.plist
 *.pem

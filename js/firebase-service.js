@@ -605,6 +605,9 @@ class FirebaseService {
     const createdByUid = existingDoc?.createdByUid || reportRecord.createdByUid || reportRecord.auditMetadata?.createdByUid || this.currentUser.uid;
     const createdByName = existingDoc?.createdByName || reportRecord.createdByName || reportRecord.auditMetadata?.createdByName || this.userProfile?.displayName || this.currentUser.displayName || this.currentUser.email || 'Engineer';
     const createdAt = existingDoc?.createdAt || reportRecord.createdAt || reportRecord.auditMetadata?.createdAt || now;
+    const resolvedReportName = typeof (reportRecord.reportName || meta.reportName || rawData.reportName) === 'string'
+      ? (reportRecord.reportName || meta.reportName || rawData.reportName).trim()
+      : (typeof existingDoc?.reportName === 'string' ? existingDoc.reportName : '');
     
     // Preserve immutable Document Number (never overwrite an assigned number)
     const rawExistingDocNo = existingDoc?.documentNumber || existingDoc?.metadata?.reportDocNo;
@@ -612,7 +615,10 @@ class FirebaseService {
     const docNumber = (rawExistingDocNo && rawExistingDocNo !== '—')
       ? rawExistingDocNo
       : ((rawCandidateDocNo && rawCandidateDocNo !== '—') ? rawCandidateDocNo : 'TWT-10826');
-    if (meta) meta.reportDocNo = docNumber;
+    if (meta) {
+      meta.reportDocNo = docNumber;
+      if (resolvedReportName) meta.reportName = resolvedReportName;
+    }
 
     const resolvedStatus = reportRecord.status || meta.status || existingDoc?.status || 'Draft';
     const isReleased = String(resolvedStatus).toLowerCase() === 'released';
@@ -620,8 +626,13 @@ class FirebaseService {
     // Clean sanitized reportData to prevent Firestore rejecting undefined values
     const sanitizedData = JSON.parse(JSON.stringify(rawData));
     sanitizedData.createdByUid = createdByUid;
+    sanitizedData.createdByName = createdByName;
     if (!sanitizedData.meta) sanitizedData.meta = {};
     sanitizedData.meta.reportDocNo = docNumber;
+    if (resolvedReportName) {
+      sanitizedData.meta.reportName = resolvedReportName;
+      sanitizedData.reportName = resolvedReportName;
+    }
 
     // Images use temporary browser IndexedDB storage only:
     // keep ordered photo metadata in Firestore without Base64 binaries or Storage URLs.
@@ -645,6 +656,7 @@ class FirebaseService {
     const reportDoc = {
       reportId: reportId,
       documentNumber: docNumber,
+      reportName: resolvedReportName,
       edition: reportRecord.edition || meta.edition || existingDoc?.edition || 'A',
       status: resolvedStatus,
       templateId: meta.templateId || 'borescope_inspection_v110',
@@ -652,6 +664,7 @@ class FirebaseService {
       metadata: {
         reportDocNo: docNumber,
         reportId: reportId,
+        reportName: resolvedReportName,
         edition: meta.edition || reportRecord.edition || 'A',
         reportDate: meta.reportDate || reportRecord.reportDate || '',
         preparedBy: meta.preparedBy || this.userProfile?.displayName || this.currentUser.displayName || '',
@@ -700,7 +713,7 @@ class FirebaseService {
         updatedByName: this.userProfile?.displayName || this.currentUser.displayName || this.currentUser.email || 'Admin',
         updatedAt: now,
         releasedAt: reportRecord.releasedAt || existingDoc?.releasedAt || (reportRecord.status === 'Released' ? now : null),
-        expiresAt: reportRecord.expiresAt || existingDoc?.expiresAt || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+        expiresAt: null
       },
 
       // Direct Top-Level Audit fields
@@ -711,7 +724,7 @@ class FirebaseService {
       createdAt: createdAt,
       updatedAt: now,
       releasedAt: reportRecord.releasedAt || existingDoc?.releasedAt || (reportRecord.status === 'Released' ? now : null),
-      expiresAt: reportRecord.expiresAt || existingDoc?.expiresAt || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      expiresAt: null,
       isDeleted: false,
       isShared: isReleased,
       visibility: isReleased ? 'team' : 'private'
@@ -735,6 +748,33 @@ class FirebaseService {
       }
     } catch (e) {}
 
+    // If Admin is editing an existing report (especially another user's report) and secure backend Admin API is available, persist via server-verified endpoint first
+    if (this.isAdminUser() && existingDoc && typeof fetch === 'function' && this.auth?.currentUser) {
+      try {
+        const token = await this.auth.currentUser.getIdToken();
+        const resp = await this._withTimeout(fetch(`/api/admin/reports/${encodeURIComponent(reportId)}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify(reportDoc)
+        }), 15000, 'Admin SDK report update');
+        if (resp.ok) {
+          return reportId;
+        }
+        if (resp.status === 401 || resp.status === 403) {
+          const errBody = await resp.json().catch(() => ({}));
+          throw new Error(errBody.error || 'Admin authorization denied');
+        }
+        // Static hosting or unconfigured backend (404/405/501/503) falls through cleanly to Firestore SDK guarded by firestore.rules
+      } catch (apiErr) {
+        if (String(apiErr?.message || '').toLowerCase().includes('authorization')) {
+          throw apiErr;
+        }
+      }
+    }
+
     await this._withTimeout(docRef.set(reportDoc, { merge: true }), 15000, 'Firestore report save');
     return reportId;
   }
@@ -749,6 +789,7 @@ class FirebaseService {
       id: d.reportId || doc.id,
       reportId: d.reportId || doc.id,
       documentNumber: d.documentNumber || d.metadata?.reportDocNo || 'TWT-10826',
+      reportName: d.reportName || d.metadata?.reportName || d.reportData?.meta?.reportName || '',
       edition: d.edition || d.metadata?.edition || 'A',
       status: d.status || 'Draft',
       turbineNumber: d.turbine?.turbineNumber || '',
@@ -788,8 +829,26 @@ class FirebaseService {
         });
       };
 
-      // Admin can inspect all users' drafts + released reports when Firestore rules allow isAdmin()
+      // Admin can inspect all users' drafts + released reports (prefer verified Admin SDK backend when active, else Firestore rules isAdmin())
       if (this.isAdminUser()) {
+        if (typeof fetch === 'function' && this.auth?.currentUser) {
+          try {
+            const token = await this.auth.currentUser.getIdToken();
+            const resp = await this._withTimeout(fetch('/api/admin/reports', {
+              headers: { 'Authorization': `Bearer ${token}` }
+            }), 8000, 'Admin reports fetch');
+            const ctype = resp.headers?.get('content-type') || '';
+            if (resp.ok && ctype.includes('application/json')) {
+              const payload = await resp.json();
+              if (Array.isArray(payload.reports)) {
+                return payload.reports
+                  .filter(d => d && d.isDeleted !== true)
+                  .map(d => this._mapCloudReportDoc({ id: d.reportId || d.id, data: () => d }))
+                  .filter(Boolean);
+              }
+            }
+          } catch (apiErr) {}
+        }
         try {
           const adminSnap = await reportsRef.get();
           collect(adminSnap);
@@ -947,6 +1006,7 @@ class FirebaseService {
           id: d.reportId || snap.id,
           reportId: d.reportId || snap.id,
           documentNumber: d.documentNumber || d.metadata?.reportDocNo || 'TWT-10826',
+          reportName: d.reportName || d.metadata?.reportName || d.reportData?.meta?.reportName || '',
           edition: d.edition || d.metadata?.edition || 'A',
           status: d.status || 'Draft',
           turbineNumber: d.turbine?.turbineNumber || '',
@@ -974,9 +1034,31 @@ class FirebaseService {
     if (!this.db || !reportId) throw new Error('Firestore is not initialized or invalid reportId');
     if (!this.currentUser) throw new Error('User must be authenticated to delete report from Cloud');
 
+    // If Admin deletes and secure backend Admin SDK endpoint is active, execute server-verified delete
+    if (this.isAdminUser() && typeof fetch === 'function' && this.auth?.currentUser) {
+      try {
+        const token = await this.auth.currentUser.getIdToken();
+        const resp = await this._withTimeout(fetch(`/api/admin/reports/${encodeURIComponent(reportId)}`, {
+          method: 'DELETE',
+          headers: { 'Authorization': `Bearer ${token}` }
+        }), 12000, 'Admin SDK report delete');
+        const ctype = resp.headers?.get('content-type') || '';
+        if (resp.ok && ctype.includes('application/json')) {
+          return true;
+        }
+        if (resp.status === 401 || resp.status === 403) {
+          const errBody = await resp.json().catch(() => ({}));
+          throw new Error(errBody.error || 'Admin authorization denied');
+        }
+        // Static server / 503 unconfigured falls through cleanly to Firestore SDK guarded by firestore.rules
+      } catch (apiErr) {
+        if (String(apiErr?.message || '').toLowerCase().includes('authorization')) {
+          throw apiErr;
+        }
+      }
+    }
+
     const docRef = this.db.collection('reports').doc(reportId);
-    
-    // Check if document exists before deleting
     const snap = await docRef.get();
     if (snap.exists) {
       await docRef.delete();

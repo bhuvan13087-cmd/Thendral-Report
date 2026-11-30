@@ -34,7 +34,8 @@ service cloud.firestore {
     // Document ID: {reportId}
     // Fields:
     //   - reportId: string (required, immutable, <= 128 chars)
-    //   - documentNumber: string (required, <= 64 chars)
+    //   - documentNumber: string (required, immutable, <= 64 chars)
+    //   - reportName: string (optional, <= 200 chars)
     //   - edition: string (optional, <= 16 chars)
     //   - status: string (required, 'Draft' | 'In Progress' | 'Submitted' | 'Approved' | 'Released')
     //   - templateId: string (optional, <= 128 chars)
@@ -52,7 +53,7 @@ service cloud.firestore {
     //   - reportData: map (required, <= 100 keys)
     //   - auditMetadata: map (required; auditMetadata.createdByUid is immutable)
     //   - createdByUid: string (required, immutable, <= 128 chars)
-    //   - createdByName: string (optional, <= 200 chars)
+    //   - createdByName: string (optional, immutable, <= 200 chars)
     //   - updatedByUid: string (optional, <= 128 chars)
     //   - updatedByName: string (optional, <= 200 chars)
     //   - createdAt: string | timestamp (optional, immutable)
@@ -146,7 +147,7 @@ service cloud.firestore {
 
     function allowedReportFields() {
       return [
-        'reportId', 'documentNumber', 'edition', 'status', 'templateId',
+        'reportId', 'documentNumber', 'reportName', 'edition', 'status', 'templateId',
         'metadata', 'customer', 'generalInfo', 'turbine', 'gearbox',
         'lubrication', 'technicalMatrix', 'customInspections', 'summary',
         'signatures', 'photos', 'reportData', 'auditMetadata',
@@ -171,6 +172,7 @@ service cloud.firestore {
              data.isDeleted is bool &&
              data.photos is list &&
              data.reportData is map && data.reportData.size() <= 100 &&
+             (!('reportName' in data) || (data.reportName is string && data.reportName.size() <= 200)) &&
              (!('edition' in data) || (data.edition is string && data.edition.size() <= 16)) &&
              (!('templateId' in data) || (data.templateId is string && data.templateId.size() <= 128)) &&
              (!('metadata' in data) || (data.metadata is map && data.metadata.size() <= 50)) &&
@@ -271,7 +273,9 @@ service cloud.firestore {
                 !('createdByUid' in resource.data.auditMetadata) ||
                 request.resource.data.auditMetadata.createdByUid == resource.data.auditMetadata.createdByUid) &&
                (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
-               (!('reportId' in resource.data) || request.resource.data.reportId == resource.data.reportId);
+               (!('reportId' in resource.data) || request.resource.data.reportId == resource.data.reportId) &&
+               (!('documentNumber' in resource.data) || request.resource.data.documentNumber == resource.data.documentNumber) &&
+               (!('createdByName' in resource.data) || request.resource.data.createdByName == resource.data.createdByName);
       }
 
       // Non-creator reviewer/admin update target check (excludes private drafts of other users)
@@ -308,23 +312,24 @@ service cloud.firestore {
 
       // UPDATE:
       // - Creator can update their own report without altering creator/immutable fields
-      // - Reviewers/Admins can update/approve Released or explicitly submitted/shared reports,
+      // - Admins can edit and save any report without altering creator/immutable fields
+      // - Reviewers can update/approve Released or explicitly submitted/shared reports,
       //   NEVER private drafts of other users
       allow update: if isAuthenticated() &&
                     request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowedReportFields()) &&
                     isValidReport(request.resource.data) &&
                     reportImmutableFieldsUnchanged() && (
                       isReportCreator() ||
-                      ((isReviewer() || isAdmin()) && isExistingReportReviewable())
+                      isAdmin() ||
+                      (isReviewer() && isExistingReportReviewable())
                     );
 
       // DELETE:
-      // - Only creator can delete their own draft
-      // - Released reports can only be deleted by creator or admin
-      // - Never allow any non-creator (even admin/reviewer) to delete another user's private draft
+      // - Admins can permanently delete any report
+      // - Normal users can only delete their own reports (never another user's report)
       allow delete: if isAuthenticated() && (
-        isReportCreator() ||
-        (resource.data.status == 'Released' && isAdmin())
+        isAdmin() ||
+        isReportCreator()
       );
     }
 

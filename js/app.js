@@ -10,7 +10,7 @@
  */
 
 // ==========================================
-// INDEXEDDB MULTI-REPORT DATABASE ENGINE (30-Day Retention)
+// INDEXEDDB MULTI-REPORT DATABASE ENGINE (Permanent Cloud + Local Cache)
 // ==========================================
 class ThendralReportStore {
   constructor(dbName = 'ThendralWindDB', storeName = 'reports') {
@@ -67,15 +67,15 @@ class ThendralReportStore {
       const id = reportRecord.id || reportRecord.reportId || meta.reportId || `rep_${Date.now()}`;
       const status = reportRecord.status || meta.status || 'In Progress';
       const releasedAt = reportRecord.releasedAt || (status === 'Released' ? (meta.releasedAt || now) : null);
-
-      // Retention calculation: expires 30 days after release or creation
-      const baseTime = releasedAt ? new Date(releasedAt).getTime() : (reportRecord.createdAt ? new Date(reportRecord.createdAt).getTime() : Date.now());
-      const expiresAt = reportRecord.expiresAt || new Date(baseTime + 30 * 24 * 60 * 60 * 1000).toISOString();
+      const reportName = typeof (reportRecord.reportName || meta.reportName || rawData.reportName) === 'string'
+        ? (reportRecord.reportName || meta.reportName || rawData.reportName).trim()
+        : '';
 
       const normalized = {
         id: id,
         reportId: id,
         documentNumber: reportRecord.documentNumber || meta.reportDocNo || reportRecord.docNo || 'TWT-10826',
+        reportName: reportName,
         reportIdNumber: reportRecord.reportIdNumber || meta.reportId || id,
         edition: reportRecord.edition || meta.edition || 'A',
         reportDate: reportRecord.reportDate || meta.reportDate || '',
@@ -86,10 +86,11 @@ class ThendralReportStore {
         siteName: reportRecord.siteName || gen.siteName || '',
         status: status,
         createdByUid: reportRecord.createdByUid || rawData.createdByUid || '',
+        createdByName: reportRecord.createdByName || rawData.createdByName || '',
         createdAt: reportRecord.createdAt || now,
         updatedAt: now,
         releasedAt: releasedAt,
-        expiresAt: expiresAt,
+        expiresAt: null,
         reportData: JSON.parse(JSON.stringify(rawData))
       };
 
@@ -163,22 +164,8 @@ class ThendralReportStore {
   }
 
   async cleanupExpiredReports() {
-    try {
-      const all = await this.getAllReports();
-      const now = Date.now();
-      let prunedCount = 0;
-
-      for (const rep of all) {
-        if (rep.expiresAt && new Date(rep.expiresAt).getTime() <= now) {
-          await this.deleteReport(rep.id);
-          prunedCount++;
-        }
-      }
-      return prunedCount;
-    } catch (err) {
-      console.warn('Cleanup expired reports error:', err);
-      return 0;
-    }
+    // 30-day automatic deletion permanently disabled: reports remain stored indefinitely unless explicitly deleted.
+    return 0;
   }
 }
 
@@ -228,13 +215,6 @@ class DashboardApp {
 
   async init() {
     try {
-      // 1. Run 30-day automatic retention cleanup on startup
-      const pruned = await ReportDB.cleanupExpiredReports();
-      if (pruned > 0) {
-        console.log(`Pruned ${pruned} expired report(s) older than 30 days.`);
-        setTimeout(() => this.showToast(`Notice: ${pruned} expired report(s) (>30 days) were automatically removed.`), 1500);
-      }
-
       if (typeof firebaseService === 'undefined') {
         await this.loadInitialData();
         this.renderWorkspace();
@@ -1099,6 +1079,7 @@ class DashboardApp {
         id: this.currentReportId,
         reportId: this.currentReportId,
         documentNumber: meta.reportDocNo || 'TWT-10826',
+        reportName: (meta.reportName || this.currentData.reportName || '').trim(),
         reportIdNumber: meta.reportId || this.currentReportId,
         edition: meta.edition || 'A',
         turbineNumber: turb.turbineNumber || '',
@@ -1672,15 +1653,9 @@ class DashboardApp {
   }
 
   // ==========================================
-  // HISTORY & LOCAL ARCHIVE CONTROLLER (30-Day Retention)
+  // HISTORY & PERMANENT ARCHIVE CONTROLLER
   // ==========================================
   async renderHistorySection() {
-    // 1. Run 30-day automatic retention cleanup
-    const pruned = await ReportDB.cleanupExpiredReports();
-    if (pruned > 0) {
-      this.showToast(`Notice: ${pruned} expired report(s) (>30 days) were automatically removed.`);
-    }
-
     const container = document.getElementById('history-cards-container');
     if (!container) return;
 
@@ -1719,29 +1694,27 @@ class DashboardApp {
     const searchInput = document.getElementById('history-search-input');
     const query = (searchInput ? searchInput.value : '').toLowerCase().trim();
 
-    const activeFilter = this.historyFilter || 'all'; // 'all', 'released', 'in_progress', 'expiring_soon'
+    const activeFilter = this.historyFilter || 'all'; // 'all', 'released', 'in_progress'
     const activeSort = this.historySort || 'latest'; // 'latest', 'date', 'turbine'
 
     let filtered = reports.filter(r => {
       // Search query filter
       if (query) {
+        const repName = (r.reportName || r.metadata?.reportName || r.reportData?.meta?.reportName || '').toLowerCase();
         const doc = (r.documentNumber || r.docNo || '').toLowerCase();
         const turb = (r.turbineNumber || r.turbineId || '').toLowerCase();
         const cust = (r.customerName || r.customer || '').toLowerCase();
         const site = (r.siteName || '').toLowerCase();
         const gearbox = (r.gearboxSerialNumber || '').toLowerCase();
+        const repDate = (r.reportDate || '').toLowerCase();
         const creator = (r.createdByName || r.auditMetadata?.createdByName || r.createdByUid || '').toLowerCase();
-        const match = doc.includes(query) || turb.includes(query) || cust.includes(query) || site.includes(query) || gearbox.includes(query) || creator.includes(query);
+        const match = repName.includes(query) || doc.includes(query) || turb.includes(query) || cust.includes(query) || site.includes(query) || gearbox.includes(query) || repDate.includes(query) || creator.includes(query);
         if (!match) return false;
       }
 
       // Status filter
       if (activeFilter === 'released') return r.status === 'Released';
       if (activeFilter === 'in_progress') return r.status !== 'Released';
-      if (activeFilter === 'expiring_soon') {
-        const daysLeft = this.calculateDaysRemaining(r.expiresAt);
-        return daysLeft <= 5;
-      }
       return true;
     });
 
@@ -1758,12 +1731,10 @@ class DashboardApp {
     const totalCountEl = document.getElementById('history-stat-total');
     const releasedCountEl = document.getElementById('history-stat-released');
     const inProgCountEl = document.getElementById('history-stat-inprog');
-    const expiringCountEl = document.getElementById('history-stat-expiring');
 
     if (totalCountEl) totalCountEl.innerText = reports.length;
     if (releasedCountEl) releasedCountEl.innerText = reports.filter(r => r.status === 'Released').length;
     if (inProgCountEl) inProgCountEl.innerText = reports.filter(r => r.status !== 'Released').length;
-    if (expiringCountEl) expiringCountEl.innerText = reports.filter(r => this.calculateDaysRemaining(r.expiresAt) <= 5).length;
 
     if (filtered.length === 0) {
       container.innerHTML = `
@@ -1771,7 +1742,7 @@ class DashboardApp {
           <div style="font-size: 2.5rem; margin-bottom: 8px;">🗂</div>
           <div style="font-weight: 700; font-size: 1.1rem; color: var(--text-dark); margin-bottom: 4px;">No Reports Found</div>
           <div style="color: var(--text-muted); font-size: 0.85rem; max-width: 420px; margin: 0 auto 16px;">
-            ${query ? 'No saved reports match your search query.' : 'There are no active service reports in history. Create and save a report to automatically store it in your cloud and local archive.'}
+            ${query ? 'No saved reports match your search query.' : 'There are no saved service reports in history. Create and save a report to permanently store it in Cloud Firestore.'}
           </div>
           <button type="button" class="btn btn-primary" onclick="app.createNewCleanReport()">
             <span>+</span> Create New Service Report
@@ -1785,15 +1756,16 @@ class DashboardApp {
 
     container.innerHTML = filtered.map(r => {
       const isActive = r.id === currentId;
-      const daysLeft = this.calculateDaysRemaining(r.expiresAt);
-      const isExpiringSoon = daysLeft <= 5;
       const isReleased = r.status === 'Released';
-      const formattedExpires = r.expiresAt ? this.formatDateToStandard(r.expiresAt.substring(0, 10)) : '30 days';
+      const displayRepName = (r.reportName || r.metadata?.reportName || r.reportData?.meta?.reportName || '').trim();
+      const ownerUid = r.createdByUid || r.auditMetadata?.createdByUid || '';
+      const canDelete = isAdmin || !uid || !ownerUid || ownerUid === uid;
 
       return `
         <div class="history-report-card ${isActive ? 'is-active-card' : ''}">
           <div class="history-card-header">
             <div class="history-card-title-group">
+              ${displayRepName ? `<span class="history-report-name" style="font-weight:700;color:#0f172a;font-size:0.95rem;margin-right:4px;">${this._escapeHtml(displayRepName)}</span>` : ''}
               <span class="history-doc-badge">${r.documentNumber || r.docNo || 'TWT-10826'}</span>
               <span class="history-edition-badge">Edition ${r.edition || 'A'}</span>
               <span class="report-lifecycle-badge ${isReleased ? 'badge-released' : 'badge-in-progress'}">
@@ -1802,8 +1774,8 @@ class DashboardApp {
               ${isCloudActive ? '<span class="badge" style="background:#f0fdf4;color:#15803d;border:1px solid #bbf7d0;font-size:7.2pt;padding:2px 6px;border-radius:3px;font-weight:700;">☁️ Cloud</span>' : '<span class="badge" style="background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;font-size:7.2pt;padding:2px 6px;border-radius:3px;font-weight:700;">📱 Local</span>'}
               ${isActive ? '<span class="history-active-pill">● ACTIVE IN EDITOR</span>' : ''}
             </div>
-            <div class="history-expiry-badge ${isExpiringSoon ? 'expiry-alert' : ''}" title="Automatic retention policy: 30 days from release">
-              <span>⏳</span> Expires: ${formattedExpires} (${daysLeft}d left)
+            <div class="history-expiry-badge" style="background:#f0fdf4;color:#166534;border-color:#bbf7d0;" title="Permanent Firestore Record (explicit delete only)">
+              <span>🛡️</span> Permanent Record
             </div>
           </div>
 
@@ -1847,7 +1819,7 @@ class DashboardApp {
                   ✏️ Return to Editor
                 </button>
               ` : `
-                <button type="button" class="btn btn-primary btn-sm" onclick="app.openHistoryReport('${r.id}')" title="Edit this report">
+                <button type="button" class="btn btn-primary btn-sm" onclick="app.openHistoryReport('${r.id}')" title="Open and edit this report">
                   ✏️ Edit
                 </button>
               `}
@@ -1860,21 +1832,16 @@ class DashboardApp {
             </div>
 
             <div class="history-actions-right">
-              <button type="button" class="btn btn-outline btn-sm btn-text-danger" onclick="app.requestDeleteReport('${r.id}')" title="Delete report from history">
-                🗑️ Delete
-              </button>
+              ${canDelete ? `
+                <button type="button" class="btn btn-outline btn-sm btn-text-danger" onclick="app.requestDeleteReport('${r.id}')" title="Permanently delete report from Firestore">
+                  🗑️ Delete
+                </button>
+              ` : ''}
             </div>
           </div>
         </div>
       `;
     }).join('');
-  }
-
-  calculateDaysRemaining(expiresAt) {
-    if (!expiresAt) return 30;
-    const diff = new Date(expiresAt).getTime() - Date.now();
-    const days = Math.ceil(diff / (1000 * 60 * 60 * 24));
-    return days > 0 ? days : 0;
   }
 
   filterHistory(query) {
@@ -1979,6 +1946,11 @@ class DashboardApp {
       : (record.documentNumber || record.metadata?.reportDocNo || 'TWT-10826');
     this.currentData.meta.reportDocNo = docNo;
     this.currentData.documentNumber = docNo;
+    const repName = (this.currentData.meta.reportName || this.currentData.reportName || record.reportName || record.metadata?.reportName || '').trim();
+    if (repName) {
+      this.currentData.meta.reportName = repName;
+      this.currentData.reportName = repName;
+    }
 
     if (!this.currentData.photos) {
       this.currentData.photos = record.photos || [];
@@ -2131,10 +2103,23 @@ class DashboardApp {
         await window.firebaseService.deleteReportFromCloud(reportId);
       }
 
-      // 2. Invalidate from Local Storage & IndexedDB
+      // 2. Invalidate from Local Storage, ReportDB, and Temporary PhotoDB
       await ReportDB.deleteReport(reportId);
-      const activeId = localStorage.getItem('thendral_active_report_id');
-      if (activeId === reportId) {
+      if (typeof PhotoDB !== 'undefined' && typeof PhotoDB.deletePhotosByReport === 'function') {
+        await PhotoDB.deletePhotosByReport(reportId);
+      }
+      const clearScopedDraftKeys = (uidKey) => {
+        if (!uidKey) return;
+        try {
+          if (localStorage.getItem(`thendral_active_report_id_${uidKey}`) === reportId) {
+            localStorage.removeItem(`thendral_active_report_id_${uidKey}`);
+            localStorage.removeItem(`thendral_report_draft_${uidKey}`);
+          }
+        } catch (e) {}
+      };
+      clearScopedDraftKeys(this.currentUser?.uid || window.firebaseService?.currentUser?.uid);
+      clearScopedDraftKeys(this.currentData?.createdByUid);
+      if (localStorage.getItem('thendral_active_report_id') === reportId) {
         localStorage.removeItem('thendral_active_report_id');
         localStorage.removeItem('thendral_report_draft');
       }
@@ -2146,7 +2131,7 @@ class DashboardApp {
         if (validRemaining.length > 0) {
           await this.loadReportRecordIntoWorkspace(validRemaining[0]);
         } else {
-          this.createNewCleanReport();
+          await this.createNewCleanReport({ skipConfirm: true, skipInitialCloudSave: true });
         }
       }
 
@@ -4503,11 +4488,12 @@ class DashboardApp {
     }
   }
 
-  async createNewCleanReport() {
+  async createNewCleanReport(options = {}) {
+    const { skipConfirm = false, skipInitialCloudSave = false } = options || {};
     if (document.getElementById('options-dropdown-wrap')) {
       document.getElementById('options-dropdown-wrap').classList.remove('active');
     }
-    if (confirm('Create a new clean service report? The current report will remain safely saved in your Reports History.')) {
+    if (skipConfirm || confirm('Create a new clean service report? The current report will remain safely saved in your Reports History.')) {
       // 1. Fetch global sequential document number from Firestore atomic counter or fallback
       let newDocNo = null;
       try {
@@ -4530,10 +4516,12 @@ class DashboardApp {
       this.currentData.createdByUid = this.currentUser?.uid || '';
       const creatorNameInit = (window.firebaseService?.userProfile?.displayName) || (window.firebaseService?.currentUser?.displayName) || (window.firebaseService?.currentUser?.email) || '';
       if (creatorNameInit) this.currentData.createdByName = creatorNameInit;
+      this.currentData.reportName = '';
       this.currentData.photos = [];
       this.currentData.signatures = { engineerSigUrl: '', reviewerSigUrl: '' };
       this.currentData.meta.reportDocNo = newDocNo;
       this.currentData.meta.reportId = newReportId;
+      this.currentData.meta.reportName = '';
       this.currentData.meta.edition = 'A';
       this.currentData.meta.reportDate = todayFormatted;
       const engineerName = (window.firebaseService?.userProfile?.displayName) || (window.firebaseService?.currentUser?.displayName) || '';
@@ -4552,13 +4540,164 @@ class DashboardApp {
       this.currentData.generalInfo.reportReviewer = '';
 
       this.currentReportId = newReportId;
-      await this.syncActiveReportToDB('Draft');
+      if (!skipInitialCloudSave) {
+        await this.syncActiveReportToDB('Draft');
+      }
 
       this.saveDraftToLocalStorage(this.currentData, this.currentUser?.uid);
       this.renderWorkspace();
       this.renderPreview();
+      this.updateSectionIndicators();
       this.switchSection('step-report-asset');
-      this.showToast(`✓ Clean service report created: ${newDocNo}`);
+      if (!skipConfirm) {
+        this.showToast(`✓ Clean service report created: ${newDocNo}`);
+      }
+      return newDocNo;
+    }
+    return null;
+  }
+
+  // ==========================================
+  // GENERATE REPORT -> ASK NAME -> SAVE -> NEW BLANK REPORT WORKFLOW
+  // ==========================================
+  openGenerateReportModal() {
+    this.syncFormToCurrentData();
+    const modal = document.getElementById('generate-report-name-modal');
+    const input = document.getElementById('generate-report-name-input');
+    const errEl = document.getElementById('generate-report-name-error');
+    const docNoEl = document.getElementById('gen-modal-doc-no');
+
+    const docNo = this.currentData?.meta?.reportDocNo || 'TWT-10826';
+    if (docNoEl) docNoEl.innerText = docNo;
+    if (errEl) {
+      errEl.style.display = 'none';
+      errEl.innerText = '';
+    }
+    if (input) {
+      input.value = (this.currentData?.meta?.reportName || this.currentData?.reportName || '').trim();
+    }
+    if (modal) {
+      modal.classList.add('active');
+      setTimeout(() => { if (input) input.focus(); }, 40);
+    }
+  }
+
+  closeGenerateReportModal() {
+    if (this._isSavingNamedReport) return;
+    const modal = document.getElementById('generate-report-name-modal');
+    if (modal) modal.classList.remove('active');
+  }
+
+  async confirmNamedReportSave(event = null) {
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    if (this._isSavingNamedReport) return;
+
+    const input = document.getElementById('generate-report-name-input');
+    const errEl = document.getElementById('generate-report-name-error');
+    const saveBtn = document.getElementById('btn-generate-report-save');
+
+    const rawName = input ? input.value : '';
+    const reportName = rawName.trim();
+    if (!reportName) {
+      if (errEl) {
+        errEl.innerText = 'Report Name is required. Please enter a valid report name.';
+        errEl.style.display = 'block';
+      }
+      if (input) input.focus();
+      return;
+    }
+
+    if (errEl) {
+      errEl.style.display = 'none';
+      errEl.innerText = '';
+    }
+
+    this._isSavingNamedReport = true;
+    const origBtnHtml = saveBtn ? saveBtn.innerHTML : '';
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = `<span class="spinner-icon"></span> Saving...`;
+    }
+
+    try {
+      this.syncFormToCurrentData();
+      if (!this.currentData.meta) this.currentData.meta = {};
+      this.currentData.meta.reportName = reportName;
+      this.currentData.reportName = reportName;
+      if (!this.currentReportId) {
+        this.currentReportId = (typeof ReportIdManager !== 'undefined') ? ReportIdManager.generateInternalReportId() : `rep_${Date.now()}`;
+      }
+
+      const meta = this.currentData.meta;
+      const turb = this.currentData.turbine || {};
+      const gen = this.currentData.generalInfo || {};
+      const sessionUid = this.currentUser?.uid || this.currentData.createdByUid || '';
+      const ownerUid = this.currentData.createdByUid || sessionUid;
+      const ownerName = this.currentData.createdByName || this.userProfile?.displayName || this.currentUser?.displayName || this.currentUser?.email || 'Engineer';
+
+      // Preserve original ownership and metadata; keep photos in IndexedDB only
+      this.currentData.createdByUid = ownerUid;
+      this.currentData.createdByName = ownerName;
+      await this._persistReportPhotosToLocalDB(this.currentData, this.currentReportId, ownerUid);
+
+      const record = {
+        id: this.currentReportId,
+        reportId: this.currentReportId,
+        documentNumber: meta.reportDocNo || 'TWT-10826',
+        reportName: reportName,
+        reportIdNumber: meta.reportId || this.currentReportId,
+        edition: meta.edition || 'A',
+        turbineNumber: turb.turbineNumber || '',
+        turbineType: turb.turbineType || '',
+        gearboxSerialNumber: meta.customerSerialNo || turb.padNumber || '',
+        customerName: gen.customerName || '',
+        siteName: gen.siteName || '',
+        reportDate: meta.reportDate || '',
+        status: meta.status || 'Draft',
+        createdByUid: ownerUid,
+        createdByName: ownerName,
+        updatedByUid: sessionUid,
+        updatedAt: new Date().toISOString(),
+        reportData: this.currentData
+      };
+
+      const isAuth = !!(window.firebaseService && window.firebaseService.currentUser);
+      if (isAuth) {
+        if (!window.firebaseService.isOnline) {
+          throw new Error('Offline — cannot save permanently to Cloud Firestore without a network connection.');
+        }
+        // Must await confirmed Firestore write before resetting workspace or claiming success
+        await window.firebaseService.saveReportToCloud(record);
+      }
+
+      await ReportDB.saveReport(record);
+      this.saveDraftToLocalStorage(this.currentData, sessionUid);
+      this.setSaveStatus('saved');
+
+      this._isSavingNamedReport = false;
+      this.closeGenerateReportModal();
+      this.showToast('Report Saved Successfully');
+
+      // Open a fresh blank report with the next report number only AFTER confirmed Firestore save
+      await this.createNewCleanReport({ skipConfirm: true, skipInitialCloudSave: true });
+      await this.updateReportsCountBadge();
+      if (this.currentSection === 'step-history') {
+        await this.renderHistorySection();
+      }
+    } catch (err) {
+      console.error('[GENERATE_REPORT_SAVE_ERROR]', err);
+      this.setSaveStatus('error');
+      if (errEl) {
+        errEl.innerText = `Save failed: ${err?.message || 'Firestore write failed'}. Your report data is preserved — please retry.`;
+        errEl.style.display = 'block';
+      }
+      this.showToast(`⚠️ Save failed: ${err?.message || 'Please retry'}`);
+    } finally {
+      this._isSavingNamedReport = false;
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = origBtnHtml || '✓ Save';
+      }
     }
   }
 

@@ -615,6 +615,12 @@
             <span>Preview PDF</span>
           </button>
 
+          <!-- 2b. Generate & Name Permanent Report (Functional) -->
+          <button type="button" class="btn btn-success" id="btn-header-generate-report" onclick="app.openGenerateReportModal()" title="Name and permanently save this report to Cloud Firestore">
+            <span>✓</span>
+            <span>Generate Report</span>
+          </button>
+
           <!-- 3. Canonical Three-Dot Action Menu -->
           <div class="dropdown-wrap" id="options-dropdown-wrap">
             <button type="button" class="btn btn-outline btn-icon-only" id="btn-header-more" onclick="app.toggleOptionsDropdown(event)" title="More Report Options" aria-label="More Report Options">
@@ -1912,8 +1918,8 @@
             <div class="section-title-wrap">
               <div class="section-icon-badge">🗂</div>
               <div>
-                <h2>Report History & Local Archive</h2>
-                <p>Locally stored wind turbine service reports within the 30-day automatic retention lifecycle.</p>
+                <h2>Report History &amp; Permanent Archive</h2>
+                <p>Wind turbine service reports permanently stored in Cloud Firestore until explicitly deleted by an authorized user.</p>
               </div>
             </div>
             <div style="display: flex; gap: 8px;">
@@ -1931,7 +1937,7 @@
             <div class="history-search-row">
               <div class="history-search-input-wrap">
                 <span class="history-search-icon">🔍</span>
-                <input type="text" class="history-search-input" id="history-search-input" placeholder="Search by Document Number (e.g. TWT-10826), Turbine ID, Client, Site, or Serial No..." oninput="app.filterHistory(this.value)">
+                <input type="text" class="history-search-input" id="history-search-input" placeholder="Search by Report Name, Document Number (e.g. TWT-10826), Date, Creator, Turbine ID, or Client..." oninput="app.filterHistory(this.value)">
                 <button type="button" class="history-search-clear-btn" onclick="document.getElementById('history-search-input').value=''; app.filterHistory('');" title="Clear search">✕</button>
               </div>
 
@@ -1956,17 +1962,14 @@
               <button type="button" class="history-filter-btn" data-filter="in_progress" onclick="app.setHistoryFilter('in_progress')">
                 ⏳ In Progress (<span id="history-stat-inprog">0</span>)
               </button>
-              <button type="button" class="history-filter-btn" data-filter="expiring_soon" onclick="app.setHistoryFilter('expiring_soon')">
-                ⚠️ Expiring Soon (<span id="history-stat-expiring">0</span>)
-              </button>
             </div>
           </div>
 
-          <!-- Retention Notice Banner -->
+          <!-- Permanent Archive Notice Banner -->
           <div class="history-retention-notice">
             <div style="display: flex; align-items: center; gap: 8px;">
               <span>🛡️</span>
-              <span><strong>30-Day Auto-Retention Active:</strong> Reports are safely preserved in local browser storage and automatically pruned after 30 days from release.</span>
+              <span><strong>Permanent Cloud Archive:</strong> Saved reports remain permanently stored in Cloud Firestore unless explicitly deleted by an authorized user. Photos remain temporary in local browser storage.</span>
             </div>
           </div>
 
@@ -2664,12 +2667,42 @@
           Existing report data in Cloud Firestore and local storage will be updated with your latest changes.
         </p>
       </div>
-      <div class="app-modal-footer">
-        <button type="button" class="btn btn-outline" onclick="app.closeSaveModal()">Cancel</button>
-        <button type="button" class="btn btn-primary" id="btn-save-modal-confirm" onclick="app.executeConfirmedSave()">
-          ✓ Confirm Save
-        </button>
+        <div class="app-modal-footer">
+          <button type="button" class="btn btn-outline" onclick="app.closeSaveModal()">Cancel</button>
+          <button type="button" class="btn btn-primary" id="btn-save-modal-confirm" onclick="app.executeConfirmedSave()">
+            ✓ Confirm Save
+          </button>
+        </div>
       </div>
+    </div>
+
+  <!-- 12. GENERATE REPORT & MANDATORY NAME DIALOG -->
+  <div id="generate-report-name-modal" class="app-modal">
+    <div class="app-modal-dialog" style="max-width: 480px; width: 92%;">
+      <div class="app-modal-header" style="background: #f0fdf4; border-color: #bbf7d0; color: #166534;">
+        <div class="app-modal-title" style="color: #166534; display: flex; align-items: center; gap: 8px;">
+          <span>📄</span> Generate &amp; Save Report
+        </div>
+        <button type="button" class="btn-delete-item" onclick="app.closeGenerateReportModal()">✕</button>
+      </div>
+      <form id="generate-report-name-form" onsubmit="app.confirmNamedReportSave(event)">
+        <div class="app-modal-body" style="padding: 20px;">
+          <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 14px;">
+            Report Number <strong class="font-mono" id="gen-modal-doc-no" style="color: var(--primary);">TWT-10826</strong> will be permanently saved to Cloud Firestore.
+          </p>
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label required" for="generate-report-name-input" style="font-weight: 700; color: #0f172a;">Enter Report Name</label>
+            <input type="text" id="generate-report-name-input" class="form-control font-semibold" maxlength="200" placeholder="e.g. Bhuj WTG-04 Gearbox Inspection" autocomplete="off">
+            <div id="generate-report-name-error" style="display: none; color: #dc2626; font-size: 0.82rem; font-weight: 600; margin-top: 6px;"></div>
+          </div>
+        </div>
+        <div class="app-modal-footer">
+          <button type="button" class="btn btn-outline" onclick="app.closeGenerateReportModal()">Cancel</button>
+          <button type="submit" class="btn btn-success" id="btn-generate-report-save">
+            ✓ Save
+          </button>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -2817,7 +2850,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.13.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.13.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.13.1/firebase-firestore-compat.js"></script>
-  <script src="js/firebase-service.js?v=3.2.2"></script>
+  <script src="js/firebase-service.js?v=3.2.3"></script>
 
   <!-- APPLICATION SCRIPTS -->
   <script src="js/diagrams.js?v=3.1.1"></script>
@@ -2827,7 +2860,7 @@
   <script src="js/logo-data.js?v=3.1.1"></script>
   <script src="js/report-template.js?v=3.1.5"></script>
   <script src="js/pdf-exporter.js?v=3.2.2"></script>
-  <script src="js/app.js?v=3.2.2"></script>
+  <script src="js/app.js?v=3.2.3"></script>
 
 </body>
 </html>
