@@ -1237,6 +1237,17 @@
                   </div>
                   <input type="text" class="form-control" data-path="lubrication.otherDetectionOil" id="f-other-detection-oil" placeholder="e.g. Normal, no foaming / water ingress / discoloration">
                 </div>
+
+                <div class="form-group">
+                  <div style="display: flex; justify-content: space-between; align-items: center; min-height: 28px; margin-bottom: 4px;">
+                    <label class="form-label" style="margin-bottom: 0;">Breather</label>
+                    <button type="button" class="btn-table-photo-add" onclick="app.openRowPhotoModal('lubrication', 'slot_breather', 'Breather', 'Gearbox Breather Inspection', true)" title="Upload photo proof for breather">
+                      📷 + Photo Proof
+                    </button>
+                  </div>
+                  <input type="text" class="form-control" data-path="lubrication.breather" id="f-breather" placeholder="e.g. Clean, dry, unobstructed airflow" style="margin-bottom: 6px;">
+                  <div id="breather-photos-container" class="table-photos-cell-wrap"></div>
+                </div>
               </div>
 
               <!-- 2. Contamination & Particle Debris Assessment -->
@@ -2900,12 +2911,12 @@
   <!-- APPLICATION SCRIPTS -->
   <script src="js/diagrams.js?v=3.1.1"></script>
   <script src="js/camera-manager.js?v=3.1.1"></script>
-  <script src="js/photo-manager.js?v=3.2.3"></script>
-  <script src="js/sample-data.js?v=3.1.1"></script>
+  <script src="js/photo-manager.js?v=3.2.4"></script>
+  <script src="js/sample-data.js?v=3.1.2"></script>
   <script src="js/logo-data.js?v=3.1.1"></script>
-  <script src="js/report-template.js?v=3.1.6"></script>
+  <script src="js/report-template.js?v=3.1.7"></script>
   <script src="js/pdf-exporter.js?v=3.2.2"></script>
-  <script src="js/app.js?v=3.2.8"></script>
+  <script src="js/app.js?v=3.2.9"></script>
 
 </body>
 </html>

@@ -98,7 +98,7 @@ class ReportTemplate {
       id: 'lubrication',
       title: 'LUBRICATION SYSTEM & OPERATING CONDITION',
       html: this.getBlockLubrication(data),
-      heightMm: 72
+      heightMm: 76
     });
 
     // Block 4: Component Health Assessment & Bearings Condition (supports multi-page continuation)
@@ -681,6 +681,10 @@ class ReportTemplate {
             <td class="tbl-val">${this.ed(oilCooler, 'lubrication.oilCoolerFunction')}</td>
             <td class="tbl-lbl">Other Detection Oil:</td>
             <td class="tbl-val">${this.ed(this.safeVal(lub.otherDetectionOil, '—'), 'lubrication.otherDetectionOil')}</td>
+          </tr>
+          <tr>
+            <td class="tbl-lbl">Breather:</td>
+            <td class="tbl-val" colspan="3">${this.ed(this.safeVal(lub.breather, '—'), 'lubrication.breather')}</td>
           </tr>
         </table>
 

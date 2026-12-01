@@ -229,6 +229,15 @@ class DashboardApp {
         this.renderPreview();
       }
       this.attachGlobalListeners();
+      window.addEventListener('beforeunload', () => {
+        if (!this._signingOut && this.currentData && this.currentReportId) {
+          try {
+            this.syncFormToCurrentData();
+            this.currentData.localUpdatedAt = new Date().toISOString();
+            this.saveDraftToLocalStorage(this.currentData, this.currentUser?.uid);
+          } catch (e) {}
+        }
+      });
       this.restoreSidebarState();
       this.updateSectionIndicators();
       this.setupFirebaseIntegration();
@@ -753,33 +762,50 @@ class DashboardApp {
     }
 
     // 2. Fallback to strictly user-scoped localStorage / IndexedDB draft cache
-    if (!loadedData) {
-      const userCachedId = localStorage.getItem(`thendral_active_report_id_${uid}`);
-      if (userCachedId) {
+    let localCandidateId = null;
+    let localCandidateData = null;
+    let localCandidateTs = 0;
+    const userCachedId = localStorage.getItem(`thendral_active_report_id_${uid}`);
+    if (userCachedId) {
+      try {
         const record = await ReportDB.getReportById(userCachedId);
         if (record && (record.reportData || record.data) && record.createdByUid === uid) {
-          loadedId = record.id;
-          loadedData = record.reportData || record.data;
-          console.log(`[DRAFT_03_LOCAL_CACHE_RESTORE] Restored draft from user-scoped IndexedDB: ${loadedId}`);
+          localCandidateId = record.id;
+          localCandidateData = record.reportData || record.data;
+          localCandidateTs = Date.parse(localCandidateData.localUpdatedAt || record.updatedAt || 0) || 0;
         }
-      }
-      if (!loadedData) {
-        const userDraftJson = localStorage.getItem(`thendral_report_draft_${uid}`);
-        if (userDraftJson) {
-          try {
-            const parsed = JSON.parse(userDraftJson);
-            if (parsed && parsed.createdByUid === uid) {
-              loadedData = parsed;
-              loadedId = parsed.meta?.reportId || `rep_${Date.now()}`;
-              console.log(`[DRAFT_04_LOCAL_JSON_RESTORE] Restored draft from user-scoped localStorage for UID: ${uid}`);
-            }
-          } catch (e) {}
+      } catch (e) {}
+    }
+    const userDraftJson = localStorage.getItem(`thendral_report_draft_${uid}`);
+    if (userDraftJson) {
+      try {
+        const parsed = JSON.parse(userDraftJson);
+        if (parsed && parsed.createdByUid === uid) {
+          const parsedTs = Date.parse(parsed.localUpdatedAt || parsed.updatedAt || 0) || 0;
+          if (!localCandidateData || parsedTs >= localCandidateTs) {
+            localCandidateData = parsed;
+            localCandidateId = parsed.meta?.reportId || localCandidateId || userCachedId || `rep_${Date.now()}`;
+            localCandidateTs = parsedTs;
+          }
         }
-      }
+      } catch (e) {}
+    }
+
+    const cloudTs = cloudDraft ? (Date.parse(cloudDraft.updatedAt || cloudDraft.reportData?.updatedAt || 0) || 0) : 0;
+    let preferLocalUnsaved = false;
+    if (cloudDraft && localCandidateData && localCandidateTs > cloudTs) {
+      loadedId = localCandidateId;
+      loadedData = localCandidateData;
+      preferLocalUnsaved = true;
+      console.log(`[DRAFT_LOCAL_NEWER_PRESERVED] Preserved newer local draft ${loadedId} (${localCandidateTs} > ${cloudTs}) for UID: ${uid}`);
+    } else if (!loadedData && localCandidateData) {
+      loadedId = localCandidateId;
+      loadedData = localCandidateData;
+      console.log(`[DRAFT_03_LOCAL_CACHE_RESTORE] Restored draft from user-scoped local cache: ${loadedId}`);
     }
 
     // 3. If no draft exists for this user, generate a pristine clean blank report with global atomic number
-    const isRestoredFromCloud = !!(cloudDraft && (cloudDraft.reportData || cloudDraft.data));
+    const isRestoredFromCloud = !!(cloudDraft && (cloudDraft.reportData || cloudDraft.data) && !preferLocalUnsaved);
     const isRestoredFromLocalSaved = !isRestoredFromCloud && !!loadedData;
     if (!loadedData) {
       console.log(`[DRAFT_05_CLEAN_INIT] Initializing fresh clean blank report for UID: ${uid}`);
@@ -855,7 +881,7 @@ class DashboardApp {
     PhotoManager.populateSamplePhotos(this.currentData);
     this._editGeneration++;
     clearTimeout(this.saveTimeout);
-    this.setSaveStatus(isRestoredFromCloud ? 'saved' : 'not_saved');
+    this.setSaveStatus(isRestoredFromCloud ? 'saved' : (preferLocalUnsaved ? 'unsaved' : 'not_saved'));
 
     // 7. Render UI
     this.renderWorkspace();
@@ -1630,6 +1656,7 @@ class DashboardApp {
     this.setElValue('f-noise', lub.noise || '');
     this.setElValue('f-align-remarks', lub.remarksAlignment || '');
     this.setElValue('f-other-detection-oil', lub.otherDetectionOil || '');
+    this.setElValue('f-breather', lub.breather || '');
     this.setElValue('f-last-oil-calendar', this.formatDateToISO(lub.dateLastOilChange || ''));
     this.setElValue('f-last-filter-calendar', this.formatDateToISO(lub.dateLastFilterChange || ''));
     this.setElValue('f-last-align-calendar', this.formatDateToISO(lub.dateLastAlignment || ''));
@@ -3406,7 +3433,7 @@ class DashboardApp {
     // Section 3: Lubrication photos
     const lubStrip = document.getElementById('section-photos-lubrication');
     if (lubStrip) {
-      const photos = (this.currentData.photos || []).filter(p => p && (p.sectionId === 'lubrication' || (p.category && p.category.toLowerCase().includes('lubricat')) || p.slotId === 'slot_oil_level' || p.slotId === 'slot_magnet_debris'));
+      const photos = (this.currentData.photos || []).filter(p => p && (p.sectionId === 'lubrication' || (p.category && p.category.toLowerCase().includes('lubricat')) || p.slotId === 'slot_oil_level' || p.slotId === 'slot_breather' || p.slotId === 'slot_magnet_debris'));
       lubStrip.innerHTML = photos.map(p => `
         <div class="section-photo-thumb-card">
           <img src="${p.url}" alt="${p.label || 'Lubrication photo'}" onclick="app.openPreviewModalSingle('${p.url}')">
@@ -3415,28 +3442,46 @@ class DashboardApp {
       `).join('');
     }
 
-    // Oil Level at Sight Glass multi-photos
-    const oilLevelContainer = document.getElementById('oil-level-photos-container');
-    if (oilLevelContainer) {
-      const oilPhotos = PhotoManager.getPhotosByItemId(this.currentData.photos, 'slot_oil_level');
-      if (oilPhotos.length > 0) {
-        oilLevelContainer.innerHTML = oilPhotos.map((p, idx) => `
-          <div class="table-photo-card" title="${(p.caption || 'Oil Level Proof ' + (idx + 1)).replace(/"/g, '&quot;')}">
-            <img src="${p.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${p.url}')" alt="Oil Photo ${idx + 1}">
+    // Oil Level at Sight Glass & Breather multi-photos
+    [
+      {
+        containerId: 'oil-level-photos-container',
+        slotId: 'slot_oil_level',
+        title: 'Oil Level at Sight Glass',
+        defaultCaption: 'Oil level verification at sight glass',
+        altPrefix: 'Oil Photo',
+        titlePrefix: 'Oil Level Proof'
+      },
+      {
+        containerId: 'breather-photos-container',
+        slotId: 'slot_breather',
+        title: 'Breather',
+        defaultCaption: 'Gearbox Breather Inspection',
+        altPrefix: 'Breather Photo',
+        titlePrefix: 'Breather Proof'
+      }
+    ].forEach(({ containerId, slotId, title, defaultCaption, altPrefix, titlePrefix }) => {
+      const container = document.getElementById(containerId);
+      if (!container) return;
+      const slotPhotos = PhotoManager.getPhotosByItemId(this.currentData.photos, slotId);
+      if (slotPhotos.length > 0) {
+        container.innerHTML = slotPhotos.map((p, idx) => `
+          <div class="table-photo-card" title="${(p.caption || titlePrefix + ' ' + (idx + 1)).replace(/"/g, '&quot;')}">
+            <img src="${p.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${p.url}')" alt="${altPrefix} ${idx + 1}">
             <div class="table-photo-card-actions">
-              <button type="button" class="btn-micro" onclick="app.openEditPhotoModal('${p.photoId}', 'slot_oil_level', 'Oil Level at Sight Glass', '${(p.caption || '').replace(/'/g, "\\'")}')" title="Edit / Replace">✏️</button>
+              <button type="button" class="btn-micro" onclick="app.openEditPhotoModal('${p.photoId}', '${slotId}', '${title}', '${(p.caption || '').replace(/'/g, "\\'")}')" title="Edit / Replace">✏️</button>
               <button type="button" class="btn-micro btn-micro-danger" onclick="app.deletePhotoById('${p.photoId}')" title="Remove Photo">✕</button>
             </div>
           </div>
         `).join('') + `
-          <button type="button" class="btn-table-photo-add-more" onclick="app.openRowPhotoModal('lubrication', 'slot_oil_level', 'Oil Level at Sight Glass', 'Oil level verification at sight glass', true)" title="Add another photo proof for oil level">
+          <button type="button" class="btn-table-photo-add-more" onclick="app.openRowPhotoModal('lubrication', '${slotId}', '${title}', '${defaultCaption}', true)" title="Add another photo proof for ${title.toLowerCase()}">
             +📷
           </button>
         `;
       } else {
-        oilLevelContainer.innerHTML = '';
+        container.innerHTML = '';
       }
-    }
+    });
 
     // Magnetic Stick / Drain Plug multi-photos
     const magnetContainer = document.getElementById('magnet-debris-photos-container');
@@ -4590,6 +4635,9 @@ class DashboardApp {
   debouncedSaveAndRender(shouldRenderPreview = true) {
     this._editGeneration = (this._editGeneration || 0) + 1;
     const scheduledGen = this._editGeneration;
+    if (this.currentData) {
+      this.currentData.localUpdatedAt = new Date().toISOString();
+    }
     this.setSaveStatus('unsaved');
     clearTimeout(this.saveTimeout);
     // 600ms debounce prevents CPU and memory exhaustion while typing

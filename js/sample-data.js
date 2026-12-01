@@ -652,7 +652,8 @@ const SAMPLE_REPORTS = {
       remarksAlignment: '',
       dateLastAlignment: '',
       oilCoolerFunction: '',
-      otherDetectionOil: ''
+      otherDetectionOil: '',
+      breather: ''
     },
     workPerformed: '',
     bearingAssessment: [],

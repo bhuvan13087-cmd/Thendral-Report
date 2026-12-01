@@ -81,43 +81,6 @@ class ThendralImageStore {
     }
   }
 
-  async getPhotosForReport(reportId, wantedIds = null) {
-    const wantedSet = Array.isArray(wantedIds) && wantedIds.length > 0 ? new Set(wantedIds) : null;
-    try {
-      const db = await this.openDB();
-      return await new Promise((resolve, reject) => {
-        const tx = db.transaction([this.storeName], 'readonly');
-        const store = tx.objectStore(this.storeName);
-        if (typeof store.openCursor !== 'function') {
-          const req = store.getAll();
-          req.onsuccess = () => resolve(req.result || []);
-          req.onerror = (e) => reject(e.target.error);
-          return;
-        }
-        const results = [];
-        const req = store.openCursor();
-        req.onsuccess = (e) => {
-          const cursor = e.target.result;
-          if (!cursor) {
-            resolve(results);
-            return;
-          }
-          const val = cursor.value;
-          if (val && (
-            (reportId && val.reportId === reportId) ||
-            (wantedSet && ((val.photoId && wantedSet.has(val.photoId)) || (val.id && wantedSet.has(val.id))))
-          )) {
-            results.push(val);
-          }
-          cursor.continue();
-        };
-        req.onerror = (e) => reject(e.target.error);
-      });
-    } catch (err) {
-      return [];
-    }
-  }
-
   async getPhotoById(photoId) {
     if (!photoId) return null;
     try {
@@ -201,6 +164,7 @@ const PhotoManager = {
 
     // 2. Lubrication & Oil System Checks
     { id: 'slot_oil_level', category: 'Lubrication', tag: '0030_0050_Oil Level at Inspect', label: 'Oil Sight Glass Level Check', defaultCaption: 'Oil Level at Sight Glass Check' },
+    { id: 'slot_breather', category: 'Lubrication', tag: '0030_0080_Breather', label: 'Breather', defaultCaption: 'Gearbox Breather Inspection' },
     { id: 'slot_magnet_debris', category: 'Lubrication', tag: '0030_0090_Debris on magnet', label: 'Magnetic Plug Swarf Inspection', defaultCaption: 'Magnetic Plug Metal Particle Swarf' },
     { id: 'slot_filter_debris', category: 'Lubrication', tag: '0030_0110_Debris in filter', label: 'Filter Housing / Element Check', defaultCaption: 'Main Inline Oil Filter Housing' },
     { id: 'slot_gearbox_turbine', category: 'Identification', tag: '0050_0010_Gearbox Nameplate', label: 'Gearbox Nameplate', defaultCaption: 'Gearbox Nameplate' },
