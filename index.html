@@ -14,7 +14,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
 
   <!-- Application Stylesheets -->
-  <link rel="stylesheet" href="styles/main.css?v=3.2.5">
+  <link rel="stylesheet" href="styles/main.css?v=3.2.6">
   <link rel="stylesheet" href="styles/print.css?v=3.1.3">
 
   <!-- Early Persistent Session State Initializer -->
@@ -42,343 +42,115 @@
 <body>
 
   <!-- ==========================================
-       PRODUCTION ENTERPRISE PUBLIC LANDING PAGE
+       PRODUCTION LOGIN SCREEN (MIDNIGHT & COPPER)
        ========================================== -->
   <div id="login-landing-screen" class="login-landing-screen">
-    
-    <!-- 1. HEADER -->
-    <header class="tw-landing-header">
-      <div class="tw-landing-container tw-header-inner">
-        <a href="#" class="tw-brand-link">
-          <img src="assets/logo_horizontal.png" alt="Thendral Wind Tech" class="tw-header-logo">
-        </a>
-
-        <nav class="tw-landing-nav">
-          <a href="#landing-about" class="tw-nav-link">About</a>
-          <a href="#landing-services" class="tw-nav-link">Services</a>
-          <a href="#landing-reporting" class="tw-nav-link">Technical Reporting</a>
-        </nav>
-
-        <div class="tw-header-actions">
-          <button type="button" class="tw-btn-login-outline" onclick="app.openLoginModal()" title="Sign In to Reporting Workspace">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path>
-              <polyline points="10 17 15 12 10 7"></polyline>
-              <line x1="15" y1="12" x2="3" y2="12"></line>
-            </svg>
-            <span>Login</span>
-          </button>
+    <div class="tw-login-wrap">
+      <section class="tw-login-left">
+        <div class="tw-login-plate">
+          <img src="assets/logo_horizontal.png" alt="Thendral Wind Tech" onerror="if(window.THENDRAL_LOGO_HORIZONTAL) this.src=window.THENDRAL_LOGO_HORIZONTAL;">
         </div>
-      </div>
-    </header>
-
-    <!-- 2. HERO SECTION -->
-    <section class="tw-hero-section" id="landing-about">
-      <div class="tw-landing-container tw-hero-grid">
-        
-        <div class="tw-hero-content">
-          <div class="tw-system-badge">
-            <span class="tw-badge-dot"></span>
-            <span>Enterprise Technical Reporting Platform</span>
-          </div>
-
-          <h1 class="tw-hero-title">
-            Professional Wind Turbine Inspection &amp; Technical Reporting
-          </h1>
-
-          <p class="tw-hero-desc">
-            Thendral Wind Tech provides structured inspection, condition assessment, technical documentation, and engineering reporting for wind turbine and gearbox service operations.
-          </p>
-
-          <div class="tw-hero-actions">
-            <button type="button" class="tw-btn-primary" onclick="app.openLoginModal()">
-              <span>Access Reporting Portal</span>
-              <span class="tw-btn-arrow">→</span>
-            </button>
-            <a href="#landing-services" class="tw-btn-secondary">
-              <span>Explore Services</span>
-            </a>
-          </div>
-
-          <div class="tw-trust-tags">
-            <span class="tw-trust-tag">✓ Bearing &amp; Gear Damage Matrix</span>
-            <span class="tw-trust-tag">✓ Multi-Page A4 PDF Engine</span>
-            <span class="tw-trust-tag">✓ Hybrid Cloud &amp; Offline Sync</span>
-          </div>
+        <svg viewBox="0 0 640 760" preserveAspectRatio="xMidYMax slice" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none">
+          <defs>
+            <linearGradient id="tw-login-sky" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#0f1d44" stop-opacity="0"/>
+              <stop offset="1" stop-color="#25408a" stop-opacity=".55"/>
+            </linearGradient>
+            <radialGradient id="tw-login-sun" cx=".5" cy=".5" r=".5">
+              <stop offset="0" stop-color="#e8935f" stop-opacity=".55"/>
+              <stop offset="1" stop-color="#c9693a" stop-opacity="0"/>
+            </radialGradient>
+          </defs>
+          <circle cx="470" cy="470" r="230" fill="url(#tw-login-sun)"/>
+          <circle cx="470" cy="470" r="96" fill="none" stroke="#e8935f" stroke-opacity=".5" stroke-width="1.5"/>
+          <circle cx="470" cy="470" r="150" fill="none" stroke="#fff" stroke-opacity=".08"/>
+          <circle cx="470" cy="470" r="210" fill="none" stroke="#fff" stroke-opacity=".06"/>
+          <rect width="640" height="760" fill="url(#tw-login-sky)"/>
+          <path d="M0 640 C120 590 230 600 330 626 C440 654 540 612 640 590 L640 760 L0 760Z" fill="#162a63"/>
+          <path d="M0 690 C140 650 260 668 380 690 C490 710 570 676 640 660 L640 760 L0 760Z" fill="#0f1d44"/>
+          <g transform="translate(120 496) scale(1.0)">
+            <path d="M-2.6 0 L2.6 0 L1.4 140 L-1.4 140Z" fill="#fff" fill-opacity="0.357"/>
+            <g>
+              <path d="M0 0 L-3.4 -5 L0 -44 L3.4 -5Z" transform="rotate(18)" fill="#fff" fill-opacity="0.42"/>
+              <path d="M0 0 L-3.4 -5 L0 -44 L3.4 -5Z" transform="rotate(138)" fill="#fff" fill-opacity="0.42"/>
+              <path d="M0 0 L-3.4 -5 L0 -44 L3.4 -5Z" transform="rotate(258)" fill="#fff" fill-opacity="0.42"/>
+              <circle r="4.2" fill="#fff" fill-opacity="0.42"/>
+            </g>
+          </g>
+          <g transform="translate(285 535) scale(0.75)">
+            <path d="M-2.6 0 L2.6 0 L1.4 140 L-1.4 140Z" fill="#fff" fill-opacity="0.289"/>
+            <g>
+              <path d="M0 0 L-3.4 -5 L0 -44 L3.4 -5Z" transform="rotate(70)" fill="#fff" fill-opacity="0.34"/>
+              <path d="M0 0 L-3.4 -5 L0 -44 L3.4 -5Z" transform="rotate(190)" fill="#fff" fill-opacity="0.34"/>
+              <path d="M0 0 L-3.4 -5 L0 -44 L3.4 -5Z" transform="rotate(310)" fill="#fff" fill-opacity="0.34"/>
+              <circle r="4.2" fill="#fff" fill-opacity="0.34"/>
+            </g>
+          </g>
+          <g transform="translate(440 452) scale(1.3)">
+            <path d="M-2.6 0 L2.6 0 L1.4 140 L-1.4 140Z" fill="#fff" fill-opacity="0.51"/>
+            <g>
+              <path d="M0 0 L-3.4 -5 L0 -44 L3.4 -5Z" transform="rotate(40)" fill="#fff" fill-opacity="0.6"/>
+              <path d="M0 0 L-3.4 -5 L0 -44 L3.4 -5Z" transform="rotate(160)" fill="#fff" fill-opacity="0.6"/>
+              <path d="M0 0 L-3.4 -5 L0 -44 L3.4 -5Z" transform="rotate(280)" fill="#fff" fill-opacity="0.6"/>
+              <circle r="4.2" fill="#fff" fill-opacity="0.6"/>
+            </g>
+          </g>
+          <g transform="translate(570 556) scale(0.6)">
+            <path d="M-2.6 0 L2.6 0 L1.4 140 L-1.4 140Z" fill="#fff" fill-opacity="0.255"/>
+            <g>
+              <path d="M0 0 L-3.4 -5 L0 -44 L3.4 -5Z" transform="rotate(95)" fill="#fff" fill-opacity="0.3"/>
+              <path d="M0 0 L-3.4 -5 L0 -44 L3.4 -5Z" transform="rotate(215)" fill="#fff" fill-opacity="0.3"/>
+              <path d="M0 0 L-3.4 -5 L0 -44 L3.4 -5Z" transform="rotate(335)" fill="#fff" fill-opacity="0.3"/>
+              <circle r="4.2" fill="#fff" fill-opacity="0.3"/>
+            </g>
+          </g>
+        </svg>
+        <div class="tw-login-copy">
+          <div class="tw-login-bar"></div>
+          <h1>Wind turbine service reports</h1>
+          <p>Sign in to create, review and release turbine service reports.</p>
         </div>
+        <div class="tw-login-foot">Thendral Wind Tech</div>
+      </section>
 
-        <!-- Technical Engineering Visual Graphic Card -->
-        <div class="tw-hero-visual-wrap">
-          <div class="tw-spec-card">
-            <div class="tw-spec-card-header">
-              <div class="tw-spec-status-pill">
-                <span class="status-dot-pulse"></span>
-                <span>Active Standard</span>
-              </div>
-              <span class="tw-spec-doc-no">Doc #TWT-10826</span>
-            </div>
+      <section class="tw-login-right">
+        <div class="tw-login-card">
+          <h2>Sign in</h2>
+          <div class="tw-login-sub">Enter your User ID and password to continue.</div>
 
-            <div class="tw-spec-card-body">
-              <div class="tw-spec-row">
-                <span class="tw-spec-label">Domain Scope</span>
-                <span class="tw-spec-val">Wind Turbine &amp; Gearbox Inspection</span>
-              </div>
-              <div class="tw-spec-row">
-                <span class="tw-spec-label">Standard Format</span>
-                <span class="tw-spec-val font-mono">ISO &amp; OEM Standardized A4</span>
-              </div>
-              <div class="tw-spec-row">
-                <span class="tw-spec-label">Subsystem Coverage</span>
-                <div class="tw-subsystem-pills">
-                  <span class="tw-sub-pill">Bearings (11 Points)</span>
-                  <span class="tw-sub-pill">Gear Mesh Flanks</span>
-                  <span class="tw-sub-pill">Lubrication &amp; Auxiliaries</span>
-                </div>
-              </div>
-              <div class="tw-spec-row">
-                <span class="tw-spec-label">Quality Clearance</span>
-                <span class="tw-spec-val text-success font-semibold">✓ 2-Stage Engineer Sign-off</span>
+          <div id="login-error-box" class="tw-login-alert" style="display: none;">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/></svg>
+            <div><b>Sign in failed</b><br><span id="login-error-text">The User ID or password is incorrect. Check your details and try again.</span></div>
+          </div>
+
+          <form id="login-landing-form" onsubmit="app.handleLandingLoginSubmit(event)">
+            <div class="tw-login-f">
+              <label for="login-email-input">User ID</label>
+              <div class="tw-login-in" id="login-email-wrap">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-6 8-6s8 2 8 6"/></svg>
+                <input type="email" id="login-email-input" class="tw-login-field-input" placeholder="Enter your User ID" required autocomplete="email" oninput="app.clearLandingLoginError()">
               </div>
             </div>
 
-            <div class="tw-spec-card-footer">
-              <span>🔒 256-Bit Session Guard</span>
-              <span>Thendral Wind Tech LLP</span>
-            </div>
-          </div>
-        </div>
-
-      </div>
-    </section>
-
-    <!-- 3. WHAT WE DO -->
-    <section class="tw-section tw-bg-subtle" id="landing-services">
-      <div class="tw-landing-container">
-        
-        <div class="tw-section-header">
-          <span class="tw-section-tag">Core Capabilities</span>
-          <h2 class="tw-section-title">What We Do</h2>
-          <p class="tw-section-subtitle">Structured industrial engineering inspection, condition diagnostics, and technical documentation.</p>
-        </div>
-
-        <div class="tw-cards-grid-3">
-          
-          <!-- Card 1 -->
-          <div class="tw-feature-card">
-            <div class="tw-card-icon-wrap">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="10"></circle>
-                <path d="m4.93 4.93 4.24 4.24"></path>
-                <path d="m14.83 9.17 4.24-4.24"></path>
-                <path d="m14.83 14.83 4.24 4.24"></path>
-                <path d="m9.17 14.83-4.24 4.24"></path>
-                <circle cx="12" cy="12" r="4"></circle>
-              </svg>
-            </div>
-            <h3 class="tw-card-title">Inspection &amp; Assessment</h3>
-            <p class="tw-card-desc">
-              Structured inspection workflows for bearings, gears, shafts, lubrication systems, and auxiliary components.
-            </p>
-          </div>
-
-          <!-- Card 2 -->
-          <div class="tw-feature-card">
-            <div class="tw-card-icon-wrap">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-                <polyline points="10 9 9 9 8 9"></polyline>
-              </svg>
-            </div>
-            <h3 class="tw-card-title">Technical Reporting</h3>
-            <p class="tw-card-desc">
-              Generate structured engineering reports with inspection findings, photographic evidence, recommendations, and approvals.
-            </p>
-          </div>
-
-          <!-- Card 3 -->
-          <div class="tw-feature-card">
-            <div class="tw-card-icon-wrap">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-                <circle cx="8.5" cy="8.5" r="1.5"></circle>
-                <polyline points="21 15 16 10 5 21"></polyline>
-              </svg>
-            </div>
-            <h3 class="tw-card-title">Evidence &amp; Documentation</h3>
-            <p class="tw-card-desc">
-              Organize technical photographs, observations, decisions, signatures, and service records in one professional report.
-            </p>
-          </div>
-
-        </div>
-
-      </div>
-    </section>
-
-    <!-- 4. WHY THIS PLATFORM -->
-    <section class="tw-section" id="landing-reporting">
-      <div class="tw-landing-container">
-        
-        <div class="tw-section-header">
-          <span class="tw-section-tag">Engineering Advantages</span>
-          <h2 class="tw-section-title">Why This Platform</h2>
-          <p class="tw-section-subtitle">Designed specifically for industrial reliability teams and field engineers.</p>
-        </div>
-
-        <div class="tw-benefits-grid">
-          
-          <div class="tw-benefit-box">
-            <div class="tw-benefit-badge">1</div>
-            <div class="tw-benefit-body">
-              <h4 class="tw-benefit-heading">Structured Inspection Workflow</h4>
-              <p class="tw-benefit-text">Multi-dashboard step methodology aligning customer scope, gearbox kinematics, and damage coding.</p>
-            </div>
-          </div>
-
-          <div class="tw-benefit-box">
-            <div class="tw-benefit-badge">2</div>
-            <div class="tw-benefit-body">
-              <h4 class="tw-benefit-heading">Centralized Technical Evidence</h4>
-              <p class="tw-benefit-text">Directly link high-resolution component evidence photos to specific bearing and gear rows.</p>
-            </div>
-          </div>
-
-          <div class="tw-benefit-box">
-            <div class="tw-benefit-badge">3</div>
-            <div class="tw-benefit-body">
-              <h4 class="tw-benefit-heading">Professional A4 Reports</h4>
-              <p class="tw-benefit-text">Dynamic pagination engine with exact cover page gearbox photo isolation and print compliance.</p>
-            </div>
-          </div>
-
-          <div class="tw-benefit-box">
-            <div class="tw-benefit-badge">4</div>
-            <div class="tw-benefit-body">
-              <h4 class="tw-benefit-heading">Engineering Review &amp; Sign-Off</h4>
-              <p class="tw-benefit-text">Pre-release verification scorecard and digital signature pads for Lead Engineer and Reviewer.</p>
-            </div>
-          </div>
-
-        </div>
-
-      </div>
-    </section>
-
-    <!-- 5. FINAL CTA & AUTHENTICATION PORTAL -->
-    <section class="tw-section tw-bg-subtle" id="landing-auth-portal">
-      <div class="tw-landing-container">
-        
-        <div class="tw-auth-panel">
-          
-          <div class="tw-auth-info">
-            <span class="tw-section-tag">Authorized Portal Access</span>
-            <h2 class="tw-auth-heading">Ready to manage technical inspection reports professionally?</h2>
-            <p class="tw-auth-lead">
-              Access the reporting workspace to create, review, and manage technical service reports.
-            </p>
-            
-            <div class="tw-auth-checklist">
-              <div class="tw-check-row">
-                <span class="tw-check-icon">✓</span>
-                <span>Role-based access control (Admin, Lead Engineer, Technical Reviewer)</span>
-              </div>
-              <div class="tw-check-row">
-                <span class="tw-check-icon">✓</span>
-                <span>Automatic Cloud Firestore &amp; Offline IndexedDB persistence</span>
-              </div>
-              <div class="tw-check-row">
-                <span class="tw-check-icon">✓</span>
-                <span>Live in-browser preview &amp; high-fidelity PDF export</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- AUTHENTICATION FORM CARD (EXACT IDS & LOGIC PRESERVED) -->
-          <div class="tw-login-card-wrap">
-            <div class="tw-login-card">
-              
-              <div class="tw-card-header">
-                <div class="tw-portal-pill">
-                  <span class="status-dot-pulse"></span>
-                  <span>Portal Login</span>
-                </div>
-                <h3 class="tw-form-title">Sign In to Workspace</h3>
-                <p class="tw-form-subtitle">Enter your authorized engineer credentials</p>
-              </div>
-
-              <!-- Form with direct modal trigger and inline fallback -->
-              <form id="login-landing-form" onsubmit="app.handleLandingLoginSubmit(event)">
-                <div class="login-form-group">
-                  <label class="login-form-label" for="login-email-input">Email Address</label>
-                  <div class="login-input-wrap">
-                    <span class="login-input-icon">
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
-                        <polyline points="22,6 12,13 2,6"></polyline>
-                      </svg>
-                    </span>
-                    <input type="email" id="login-email-input" class="login-input" placeholder="e.g. engineer@thendral.com" required autocomplete="email">
-                  </div>
-                </div>
-
-                <div class="login-form-group">
-                  <label class="login-form-label" for="login-password-input">Password</label>
-                  <div class="login-input-wrap">
-                    <span class="login-input-icon">
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-                        <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-                      </svg>
-                    </span>
-                    <input type="password" id="login-password-input" class="login-input" placeholder="Enter your password" required autocomplete="current-password">
-                    <button type="button" id="btn-toggle-login-pass" class="login-toggle-pass-btn" onclick="app.togglePasswordVisibility('login-password-input', 'btn-toggle-login-pass')" title="Show password" aria-label="Toggle password visibility">
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                        <circle cx="12" cy="12" r="3"></circle>
-                      </svg>
-                    </button>
-                  </div>
-                </div>
-
-                <!-- Error Alert Box -->
-                <div id="login-error-box" class="login-error-box"></div>
-
-                <!-- Sign In Submit Button -->
-                <button type="submit" id="btn-login-submit" class="btn-login-submit">
-                  <span>Sign In to Workspace</span>
-                  <span class="btn-arrow">→</span>
+            <div class="tw-login-f">
+              <label for="login-password-input">Password</label>
+              <div class="tw-login-in" id="login-password-wrap">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg>
+                <input type="password" id="login-password-input" class="tw-login-field-input" placeholder="Enter your password" required autocomplete="current-password" oninput="app.clearLandingLoginError()">
+                <button type="button" id="btn-toggle-login-pass" class="tw-login-eye" onclick="app.togglePasswordVisibility('login-password-input', 'btn-toggle-login-pass')" title="Show password" aria-label="Toggle password visibility">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
                 </button>
-              </form>
-
-              <!-- Security & System Notes -->
-              <div class="login-footer-notes">
-                🔒 Secure 256-Bit Encrypted Session • Authorized Personnel Only
               </div>
-
             </div>
-          </div>
 
+            <button type="submit" id="btn-login-submit" class="tw-login-go">
+              <span>Sign in</span>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            </button>
+          </form>
         </div>
-
-      </div>
-    </section>
-
-    <!-- 6. MINIMAL PROFESSIONAL FOOTER -->
-    <footer class="tw-landing-footer">
-      <div class="tw-landing-container tw-footer-inner">
-        <div class="tw-footer-left">
-          <div class="tw-footer-brand">Thendral Wind Tech LLP Dindigul</div>
-          <div class="tw-footer-desc">Professional Wind Turbine Inspection &amp; Technical Reporting</div>
-        </div>
-        <div class="tw-footer-right">
-          <span>© 2026 Thendral Wind Tech LLP. All rights reserved.</span>
-        </div>
-      </div>
-    </footer>
-
+      </section>
+    </div>
   </div>
 
   <!-- Full Service Report Workspace Layout (Guarded until authenticated) -->
@@ -2917,7 +2689,7 @@
   <script src="js/logo-data.js?v=3.1.1"></script>
   <script src="js/report-template.js?v=3.1.8"></script>
   <script src="js/pdf-exporter.js?v=3.2.2"></script>
-  <script src="js/app.js?v=3.3.0"></script>
+  <script src="js/app.js?v=3.3.1"></script>
 
 </body>
 </html>

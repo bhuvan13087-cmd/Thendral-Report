@@ -2822,12 +2822,277 @@ textarea.form-control {
   position: fixed;
   inset: 0;
   z-index: 999999;
-  background: #ffffff;
+  background: #f5f4f1;
   overflow-y: auto;
   overflow-x: hidden;
-  font-family: var(--font-sans);
-  color: #0f172a;
+  font-family: var(--font-sans, 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif);
+  color: #121a30;
   scroll-behavior: smooth;
+}
+
+.tw-login-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+  width: 100%;
+  min-height: 100vh;
+}
+
+.tw-login-left,
+.tw-login-right {
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.tw-login-left {
+  position: relative;
+  overflow: hidden;
+  color: #fff;
+  background: linear-gradient(160deg, #0a1430 0%, #0f1d44 45%, #182b63 100%);
+  padding: 40px 56px;
+  display: flex;
+  flex-direction: column;
+}
+
+.tw-login-plate {
+  align-self: flex-start;
+  background: #fff;
+  border-radius: 12px;
+  padding: 8px 14px;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, .3);
+  position: relative;
+  z-index: 2;
+}
+
+.tw-login-plate img {
+  height: 38px;
+  display: block;
+}
+
+.tw-login-copy {
+  position: relative;
+  z-index: 2;
+  margin-top: auto;
+  margin-bottom: clamp(210px, 33vh, 300px);
+  max-width: 470px;
+}
+
+.tw-login-copy .tw-login-bar {
+  width: 46px;
+  height: 4px;
+  border-radius: 2px;
+  background: #c9693a;
+  margin-bottom: 20px;
+}
+
+.tw-login-copy h1 {
+  margin: 0;
+  font-size: 40px;
+  line-height: 1.15;
+  letter-spacing: -.025em;
+  font-weight: 700;
+  color: #fff;
+}
+
+.tw-login-copy p {
+  margin: 14px 0 0;
+  color: #b9c4e8;
+  font-size: 16px;
+  line-height: 1.6;
+  max-width: 420px;
+}
+
+.tw-login-foot {
+  position: relative;
+  z-index: 2;
+  font-size: 12.5px;
+  color: #8e9bc6;
+}
+
+.tw-login-right {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 32px;
+  background: #f5f4f1;
+}
+
+.tw-login-card {
+  width: 100%;
+  max-width: 420px;
+  box-sizing: border-box;
+  background: #fff;
+  border: 1px solid #e2dfd9;
+  border-radius: 20px;
+  padding: 36px 36px 32px;
+  box-shadow: 0 8px 24px rgba(15, 29, 68, .10);
+  position: relative;
+  overflow: hidden;
+}
+
+.tw-login-card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 4px;
+  background: linear-gradient(90deg, #182b63, #c9693a);
+}
+
+.tw-login-card h2 {
+  margin: 6px 0 4px;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -.02em;
+  color: #0f1d44;
+}
+
+.tw-login-card .tw-login-sub {
+  color: #7a8399;
+  font-size: 14px;
+  margin-bottom: 24px;
+}
+
+.tw-login-f {
+  margin-bottom: 18px;
+}
+
+.tw-login-f label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: #465068;
+  margin-bottom: 7px;
+}
+
+.tw-login-in {
+  height: 46px;
+  border: 1px solid #cfcbc3;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 0 14px;
+  color: #7a8399;
+  background: #fff;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+
+.tw-login-in:focus-within {
+  border-color: #25408a;
+  outline: 3px solid rgba(37, 64, 138, .2);
+  color: #25408a;
+}
+
+.tw-login-in.err {
+  border-color: #b3283b;
+  background: #fffafa;
+  color: #b3283b;
+}
+
+.tw-login-field-input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #121a30;
+  font-family: inherit;
+  font-size: 14.5px;
+  letter-spacing: .01em;
+}
+
+.tw-login-field-input::placeholder {
+  color: #9aa1b3;
+}
+
+.tw-login-eye {
+  color: #7a8399;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  padding: 2px;
+  cursor: pointer;
+}
+
+.tw-login-eye:hover {
+  color: #121a30;
+}
+
+.tw-login-alert {
+  display: none;
+  align-items: flex-start;
+  gap: 11px;
+  background: #fbe8ea;
+  border: 1px solid #f0c4c9;
+  color: #8a1f2f;
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  margin-bottom: 20px;
+}
+
+.tw-login-alert svg {
+  margin-top: 2px;
+  color: #b3283b;
+  flex-shrink: 0;
+}
+
+.tw-login-go {
+  width: 100%;
+  height: 48px;
+  border-radius: 10px;
+  border: 0;
+  background: linear-gradient(135deg, #d6733f, #b45428);
+  color: #fff;
+  font: 700 15px var(--font-sans, 'Inter', system-ui, -apple-system, sans-serif);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  box-shadow: 0 8px 20px rgba(201, 105, 58, .35);
+  margin-top: 6px;
+  cursor: pointer;
+  transition: transform .15s ease, box-shadow .15s ease;
+}
+
+.tw-login-go:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px rgba(201, 105, 58, .42);
+}
+
+.tw-login-go:disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+@media (max-width: 900px) {
+  .tw-login-wrap {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+  }
+  .tw-login-left {
+    padding: 22px 24px 120px;
+  }
+  .tw-login-copy,
+  .tw-login-foot {
+    display: none;
+  }
+  .tw-login-right {
+    margin-top: -96px;
+    padding: 0 18px 32px;
+    align-items: flex-start;
+    background: transparent;
+    position: relative;
+    z-index: 3;
+  }
+  .tw-login-card {
+    padding: 28px 22px 26px;
+  }
 }
 
 .tw-landing-container {
@@ -3322,14 +3587,7 @@ textarea.form-control {
   flex-shrink: 0;
 }
 
-/* Login Card inside Light Theme */
-.tw-login-card {
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-  border-radius: 12px;
-  padding: 28px 24px;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
-}
+/* Old .tw-login-card override removed to preserve Midnight & Copper login card */
 
 .tw-card-header {
   text-align: left;

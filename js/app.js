@@ -308,14 +308,8 @@ class DashboardApp {
         } catch (e) {}
         if (landingScreen) landingScreen.style.display = 'flex';
         if (workspaceLayout) workspaceLayout.style.display = 'none';
-        if (errBox) {
-          errBox.innerText = `Account Deactivated: Your account (${user.email}) has been disabled by an administrator.`;
-          errBox.style.display = 'flex';
-        }
-        if (submitBtn) {
-          submitBtn.disabled = false;
-          submitBtn.innerHTML = `<span>Sign In to Workspace</span> <span class="btn-arrow">→</span>`;
-        }
+        this._showLandingLoginError(`Account Deactivated: Your account (${user.email}) has been disabled by an administrator.`);
+        this._resetLandingSubmitBtn();
         if (window.firebaseService) {
           window.firebaseService.signOut();
         }
@@ -332,14 +326,8 @@ class DashboardApp {
         } catch (e) {}
         if (landingScreen) landingScreen.style.display = 'flex';
         if (workspaceLayout) workspaceLayout.style.display = 'none';
-        if (errBox) {
-          errBox.innerText = `Access Denied: Your account (${user.email}) does not have an authorized role (admin, engineer, reviewer). Please contact your administrator.`;
-          errBox.style.display = 'flex';
-        }
-        if (submitBtn) {
-          submitBtn.disabled = false;
-          submitBtn.innerHTML = `<span>Sign In to Workspace</span> <span class="btn-arrow">→</span>`;
-        }
+        this._showLandingLoginError(`Access Denied: Your account (${user.email}) does not have an authorized role (admin, engineer, reviewer). Please contact your administrator.`);
+        this._resetLandingSubmitBtn();
         if (window.firebaseService) {
           window.firebaseService.signOut();
         }
@@ -378,10 +366,7 @@ class DashboardApp {
         } catch (e) {}
       }
 
-      if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.innerHTML = `<span>Sign In to Workspace</span> <span class="btn-arrow">→</span>`;
-      }
+      this._resetLandingSubmitBtn();
 
       const fullRoleLabel = role === 'admin' ? 'Administrator' : role === 'reviewer' ? 'Reviewer' : 'Engineer';
       const avatarChar = (displayName || 'U').trim().charAt(0).toUpperCase();
@@ -459,10 +444,7 @@ class DashboardApp {
       // Clear password field and reset submit button
       const passInput = document.getElementById('login-password-input');
       if (passInput) passInput.value = '';
-      if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.innerHTML = `<span>Sign In to Workspace</span> <span class="btn-arrow">→</span>`;
-      }
+      this._resetLandingSubmitBtn();
 
       if (btnAuth) {
         btnAuth.className = 'btn btn-outline font-semibold';
@@ -616,28 +598,56 @@ class DashboardApp {
     }
   }
 
+  clearLandingLoginError() {
+    const errBox = document.getElementById('login-error-box');
+    const emailWrap = document.getElementById('login-email-wrap');
+    const passWrap = document.getElementById('login-password-wrap');
+    if (errBox) errBox.style.display = 'none';
+    if (emailWrap) emailWrap.classList.remove('err');
+    if (passWrap) passWrap.classList.remove('err');
+  }
+
+  _resetLandingSubmitBtn() {
+    const submitBtn = document.getElementById('btn-login-submit');
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = `<span>Sign in</span> <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>`;
+    }
+  }
+
+  _showLandingLoginError(msg) {
+    const errBox = document.getElementById('login-error-box');
+    const errText = document.getElementById('login-error-text');
+    const emailWrap = document.getElementById('login-email-wrap');
+    const passWrap = document.getElementById('login-password-wrap');
+    if (errText) {
+      errText.textContent = msg;
+    } else if (errBox) {
+      errBox.innerText = msg;
+    }
+    if (errBox) errBox.style.display = 'flex';
+    if (emailWrap) emailWrap.classList.add('err');
+    if (passWrap) passWrap.classList.add('err');
+  }
+
   async handleLandingLoginSubmit(e) {
     if (e) e.preventDefault();
     const emailInput = document.getElementById('login-email-input');
     const passInput = document.getElementById('login-password-input');
-    const errBox = document.getElementById('login-error-box');
     const submitBtn = document.getElementById('btn-login-submit');
 
     const email = emailInput ? emailInput.value.trim() : '';
     const password = passInput ? passInput.value : '';
 
     if (!email || !password) {
-      if (errBox) {
-        errBox.innerText = 'Please enter your email and password.';
-        errBox.style.display = 'flex';
-      }
+      this._showLandingLoginError('Please enter your User ID and password.');
       return;
     }
 
-    if (errBox) errBox.style.display = 'none';
+    this.clearLandingLoginError();
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.innerHTML = `<span class="login-spinner"></span> <span>Authenticating with Firebase...</span>`;
+      submitBtn.innerHTML = `<span class="login-spinner"></span> <span>Authenticating...</span>`;
     }
 
     console.log(`[AUTH_01_LOGIN_SUBMIT] Initiating login for: ${email}`);
@@ -664,30 +674,27 @@ class DashboardApp {
       this.onAuthStateChanged(authResult.user, authResult.profile);
     } catch (err) {
       console.error('[AUTH_ERROR] Firebase Login failed:', err.code, err.message, err);
-      if (errBox) {
-        let msg = 'Authentication failed. Please check your credentials.';
-        if (err.code === 'auth/wrong-password' || err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential') {
-          msg = 'Invalid email or password. Please verify the credentials registered in Firebase Console.';
-        } else if (err.code === 'auth/invalid-email') {
-          msg = 'Please enter a valid email address.';
-        } else if (err.code === 'auth/user-disabled') {
-          msg = 'This engineer account has been disabled. Please contact your supervisor.';
-        } else if (err.code === 'auth/too-many-requests') {
-          msg = 'Too many unsuccessful login attempts. Please wait a moment and try again.';
-        } else if (err.code === 'auth/network-request-failed') {
-          msg = 'Network connection failure. Please check your internet connection.';
-        } else if (err.code === 'auth/operation-not-allowed') {
-          msg = 'Email/Password authentication provider is disabled. Please enable Email/Password under Firebase Console → Authentication → Sign-in method.';
-        } else if (err.message) {
-          msg = `Authentication error (${err.code || 'unknown'}): ${err.message}`;
-        }
-        errBox.innerText = msg;
-        errBox.style.display = 'flex';
+      let msg = 'The User ID or password is incorrect. Check your details and try again.';
+      if (err.code === 'auth/wrong-password' || err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential') {
+        msg = 'The User ID or password is incorrect. Check your details and try again.';
+      } else if (err.code === 'auth/invalid-email') {
+        msg = 'Please enter a valid User ID email address.';
+      } else if (err.code === 'auth/user-disabled') {
+        msg = 'This account has been disabled. Please contact your supervisor.';
+      } else if (err.code === 'auth/too-many-requests') {
+        msg = 'Too many unsuccessful login attempts. Please wait a moment and try again.';
+      } else if (err.code === 'auth/network-request-failed') {
+        msg = 'Network connection failure. Please check your internet connection.';
+      } else if (err.code === 'auth/operation-not-allowed') {
+        msg = 'Email/Password authentication provider is disabled in Firebase Console.';
+      } else if (err.message) {
+        msg = `Authentication error (${err.code || 'unknown'}): ${err.message}`;
       }
+      this._showLandingLoginError(msg);
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
-        submitBtn.innerHTML = `<span>Sign In to Workspace</span> <span class="btn-arrow">→</span>`;
+        submitBtn.innerHTML = `<span>Sign in</span> <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>`;
       }
     }
   }
