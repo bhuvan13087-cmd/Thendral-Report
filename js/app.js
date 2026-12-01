@@ -2868,6 +2868,8 @@ class DashboardApp {
       if (!g.id) g.id = `g_${i}_${(g.location || '').replace(/\s+/g, '_').toLowerCase()}`;
       const assessment = g.assessment || '';
       const decClass = assessment ? `dec-${assessment.toLowerCase().replace(/\s+/g, '-')}` : '';
+      const severity = g.severity || '';
+      const sevClass = severity ? `sev-${severity.toLowerCase()}` : '';
       const photos = PhotoManager.getPhotosByItemId(this.currentData.photos, g.id);
       const currentObs = g.observation || '';
       const isCustomObs = currentObs && !optionsList.includes(currentObs);
@@ -2914,6 +2916,14 @@ class DashboardApp {
             </select>
           </td>
           <td>
+            <select class="form-control severity-select ${sevClass}" onchange="app.updateGearField('${g.id}', 'severity', this.value)" aria-label="Severity for ${g.location || 'gear entry'}">
+              <option value="" ${!severity ? 'selected' : ''}>Select Severity</option>
+              <option value="High" ${severity === 'High' ? 'selected' : ''}>🔴 High</option>
+              <option value="Medium" ${severity === 'Medium' ? 'selected' : ''}>🟡 Medium</option>
+              <option value="Low" ${severity === 'Low' ? 'selected' : ''}>🟢 Low</option>
+            </select>
+          </td>
+          <td>
             ${photos.length > 0 ? `
               <div class="table-photos-cell-wrap">
                 ${photos.map((p, pIdx) => `
@@ -2950,7 +2960,8 @@ class DashboardApp {
       id: newId,
       location: '',
       observation: '',
-      assessment: ''
+      assessment: '',
+      severity: ''
     });
     this.renderGearsTable();
     this.debouncedSaveAndRender();
@@ -2971,7 +2982,7 @@ class DashboardApp {
     const gear = (this.currentData.gearAssessment || []).find(g => g.id === id);
     if (gear) {
       gear[field] = value;
-      if (field === 'assessment') {
+      if (field === 'assessment' || field === 'severity') {
         this.renderGearsTable();
       }
       this.debouncedSaveAndRender();

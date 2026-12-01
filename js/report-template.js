@@ -53,6 +53,20 @@ class ReportTemplate {
     return badgeHtml;
   }
 
+  static renderSeverityBadge(severity) {
+    const s = (severity || '').toLowerCase().trim();
+    if (s === 'high') {
+      return '<span class="status-badge badge-severity-high">HIGH</span>';
+    }
+    if (s === 'medium') {
+      return '<span class="status-badge badge-severity-medium">MEDIUM</span>';
+    }
+    if (s === 'low') {
+      return '<span class="status-badge badge-severity-low">LOW</span>';
+    }
+    return '<span style="color: #64748b;">—</span>';
+  }
+
   /**
    * Builds the complete multi-page HTML document structure with dynamic A4 pagination
    */
@@ -857,9 +871,10 @@ class ReportTemplate {
         <table class="report-matrix-table">
           <thead>
             <tr>
-              <th style="width: 32%;">GEAR MESH STAGE</th>
-              <th style="width: 48%;">DAMAGE / FINDINGS</th>
-              <th style="width: 20%;">DECISION</th>
+              <th style="width: 28%;">GEAR MESH STAGE</th>
+              <th style="width: 40%;">DAMAGE / FINDINGS</th>
+              <th style="width: 18%;">DECISION</th>
+              <th style="width: 14%;">SEVERITY</th>
             </tr>
           </thead>
           <tbody>
@@ -868,10 +883,11 @@ class ReportTemplate {
                 <td class="font-semibold">${this.ed(this.safeVal(g.location, '-'), `gearAssessment.${gIdx}.location`)}</td>
                 <td>${this.ed(this.safeVal(g.observation, '—'), `gearAssessment.${gIdx}.observation`)}</td>
                 <td>${this.renderStatusBadge(g.assessment, `gearAssessment.${gIdx}.assessment`)}</td>
+                <td>${this.renderSeverityBadge(g.severity)}</td>
               </tr>
             `).join('') : `
               <tr>
-                <td colspan="3" style="text-align: center; color: #64748b; padding: 3mm;">No specific gear mesh distress or defects logged.</td>
+                <td colspan="4" style="text-align: center; color: #64748b; padding: 3mm;">No specific gear mesh distress or defects logged.</td>
               </tr>
             `}
           </tbody>

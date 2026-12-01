@@ -2019,6 +2019,30 @@ textarea.form-control {
   border-color: #cbd5e1;
 }
 
+.severity-select {
+  font-weight: 700;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.severity-select.sev-high {
+  background-color: #fef2f2;
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+
+.severity-select.sev-medium {
+  background-color: #fefce8;
+  color: #a16207;
+  border-color: #fde047;
+}
+
+.severity-select.sev-low {
+  background-color: #f0fdf4;
+  color: #15803d;
+  border-color: #bbf7d0;
+}
+
 /* Table Inline Photo Controls */
 .btn-table-photo-add {
   display: inline-flex;
