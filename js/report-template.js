@@ -101,14 +101,14 @@ class ReportTemplate {
       heightMm: 72
     });
 
-    // Block 4: Component Health Assessment & Bearings Condition
+    // Block 4: Component Health Assessment & Bearings Condition (supports multi-page continuation)
     const bearings = data.bearingAssessment || [];
-    const bearingRowsCount = bearings.length;
     blocks.push({
       id: 'bearings',
       title: 'BEARING CONDITION & HEALTH ASSESSMENT',
-      html: this.getBlockBearings(data),
-      heightMm: Math.max(65, 45 + (bearingRowsCount * 5.5))
+      isBearingsSplit: true,
+      data: data,
+      heightMm: 65
     });
 
     // Block 5: Housing Bores (only if data exists)
@@ -166,6 +166,77 @@ class ReportTemplate {
     let currentPageTitle = '';
 
     blocks.forEach((block) => {
+      if (block.isBearingsSplit) {
+        const allBearings = (block.data && block.data.bearingAssessment) || [];
+        if (allBearings.length === 0) {
+          const singleHeight = 65;
+          if (currentPageBlocks.length > 0 && (currentPageHeight + singleHeight > MAX_PAGE_BODY_HEIGHT)) {
+            bodyPages.push({ blocks: currentPageBlocks, subTitle: currentPageTitle || 'SERVICE REPORT' });
+            currentPageBlocks = [];
+            currentPageHeight = 0;
+            currentPageTitle = '';
+          }
+          if (currentPageBlocks.length === 0) currentPageTitle = block.title;
+          currentPageBlocks.push(this.getBlockBearings(block.data));
+          currentPageHeight += singleHeight;
+          return;
+        }
+
+        const estimateRowMm = (b) => {
+          const obsLen = String((b && b.observation) || '').length;
+          const locLen = String((b && b.location) || '').length;
+          const extraLines = Math.max(0, Math.ceil(obsLen / 58) - 1, Math.ceil(locLen / 34) - 1);
+          return 7.5 + (extraLines * 3.8);
+        };
+
+        const FIRST_HEADER_MM = 52;
+        const CONT_HEADER_MM = 18;
+        const REMARKS_MM = (block.data && block.data.bearingRemarks) ? 20 : 0;
+
+        // If remaining space on current page cannot fit header + at least 2 rows, start on a fresh page
+        if (currentPageBlocks.length > 0 && (MAX_PAGE_BODY_HEIGHT - currentPageHeight) < (FIRST_HEADER_MM + 18)) {
+          bodyPages.push({ blocks: currentPageBlocks, subTitle: currentPageTitle || 'SERVICE REPORT' });
+          currentPageBlocks = [];
+          currentPageHeight = 0;
+          currentPageTitle = '';
+        }
+
+        let cursor = 0;
+        let isFirstChunk = true;
+        while (cursor < allBearings.length) {
+          const headerMm = isFirstChunk ? FIRST_HEADER_MM : CONT_HEADER_MM;
+          const availMm = MAX_PAGE_BODY_HEIGHT - currentPageHeight - headerMm;
+          const chunk = [];
+          let usedRowsMm = 0;
+
+          while (cursor < allBearings.length) {
+            const rMm = estimateRowMm(allBearings[cursor]);
+            const isLastRow = (cursor === allBearings.length - 1);
+            const neededMm = usedRowsMm + rMm + (isLastRow ? REMARKS_MM : 0);
+            if (chunk.length > 0 && neededMm > availMm) {
+              break;
+            }
+            chunk.push({ item: allBearings[cursor], idx: cursor });
+            usedRowsMm += rMm;
+            cursor++;
+          }
+
+          const isFinalChunk = (cursor >= allBearings.length);
+          if (currentPageBlocks.length === 0) currentPageTitle = block.title;
+          currentPageBlocks.push(this.getBlockBearingsChunk(block.data, chunk, isFirstChunk, isFinalChunk));
+          currentPageHeight += headerMm + usedRowsMm + (isFinalChunk ? REMARKS_MM : 0);
+
+          if (!isFinalChunk) {
+            bodyPages.push({ blocks: currentPageBlocks, subTitle: currentPageTitle || 'SERVICE REPORT' });
+            currentPageBlocks = [];
+            currentPageHeight = 0;
+            currentPageTitle = '';
+          }
+          isFirstChunk = false;
+        }
+        return;
+      }
+
       if (currentPageBlocks.length > 0 && (currentPageHeight + block.heightMm > MAX_PAGE_BODY_HEIGHT)) {
         bodyPages.push({
           blocks: currentPageBlocks,
@@ -626,6 +697,62 @@ class ReportTemplate {
   }
 
   // Block 4: Component Health Assessment & Bearings Condition
+  // Block 4: Component Health Assessment & Bearings Condition (chunked for multi-page continuation)
+  static getBlockBearingsChunk(data, rowsWithIdx, isFirst = true, includeRemarks = true) {
+    return `
+      <div class="report-section">
+        ${isFirst ? `
+        <div class="section-title">4. Condition of Bearings & Health Assessment Criteria</div>
+        
+        <div class="assessment-definitions-box">
+          <div class="def-header">Visual Health Assessment Rating Key:</div>
+          <div class="def-row">
+            <span class="status-badge badge-acceptable">✓ ACCEPTABLE</span>
+            <span class="def-text">Component exhibits normal operating wear; no corrective action required.</span>
+          </div>
+          <div class="def-row">
+            <span class="status-badge badge-caution">⚠️ CAUTION</span>
+            <span class="def-text">Minor surface distress, micropitting, or indentation observed. Increased monitoring interval required.</span>
+          </div>
+          <div class="def-row">
+            <span class="status-badge badge-not-acceptable">✕ NOT ACCEPTABLE</span>
+            <span class="def-text">Severe spalling, macropitting, crack formation, or geometric failure. Immediate repair/replacement required.</span>
+          </div>
+        </div>
+
+        <div class="component-group-title">4.1 Bearings Inspection Findings & Decision Matrix</div>
+        ` : `
+        <div class="component-group-title">4.1 Bearings Inspection Findings & Decision Matrix (Continued)</div>
+        `}
+        <table class="report-matrix-table">
+          <thead>
+            <tr>
+              <th style="width: 32%;">BEARING LOCATION</th>
+              <th style="width: 48%;">DAMAGE / FINDINGS</th>
+              <th style="width: 20%;">DECISION</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsWithIdx.map(({ item: b, idx }) => `
+              <tr>
+                <td class="font-semibold">${this.ed(this.safeVal(b.location, '-'), `bearingAssessment.${idx}.location`)}</td>
+                <td>${this.ed(this.safeVal(b.observation, '—'), `bearingAssessment.${idx}.observation`)}</td>
+                <td>${this.renderStatusBadge(b.assessment, `bearingAssessment.${idx}.assessment`)}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+
+        ${(includeRemarks && data && data.bearingRemarks) ? `
+          <div class="remarks-callout" style="margin-top: 1.5mm;">
+            <div class="remarks-title">Inspector Remarks on Bearings:</div>
+            <div class="remarks-text">${this.ed(data.bearingRemarks, 'bearingRemarks', 'textarea')}</div>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
   static getBlockBearings(data) {
     const bearings = (data && data.bearingAssessment) || [];
 

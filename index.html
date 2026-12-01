@@ -924,13 +924,27 @@
               <div class="form-subgroup-title">Turbine & Gearbox Asset Identity</div>
               <div class="form-grid-3" style="margin-bottom: 16px;">
                 <div class="form-group">
-                  <label class="form-label">Turbine Number</label>
-                  <input type="text" class="form-control font-mono font-bold text-primary" data-path="turbine.turbineNumber" id="f-turbine-num" placeholder="e.g. CN18D064">
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                    <label class="form-label" style="margin-bottom: 0;">Turbine Number</label>
+                    <button type="button" class="btn-table-photo-add" onclick="app.openRowPhotoModal('turbine-info', 'slot_turbine_tag', 'Turbine Number', 'Turbine Nacelle Identification Tag', true)" title="Upload Turbine Number Photo Proof">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                      <span>Add Photo</span>
+                    </button>
+                  </div>
+                  <input type="text" class="form-control font-mono font-bold text-primary" data-path="turbine.turbineNumber" id="f-turbine-num" placeholder="e.g. CN18D064" style="margin-bottom: 6px;">
+                  <div id="turbine-number-photos-container" class="table-photos-cell-wrap"></div>
                 </div>
 
                 <div class="form-group">
-                  <label class="form-label">WTG Pad Number</label>
-                  <input type="text" class="form-control font-mono font-semibold" data-path="turbine.padNumber" id="f-pad-num" placeholder="e.g. KUT-035">
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                    <label class="form-label" style="margin-bottom: 0;">WTG Pad Number</label>
+                    <button type="button" class="btn-table-photo-add" onclick="app.openRowPhotoModal('turbine-info', 'slot_pad_number', 'WTG Pad Number', 'WTG Tower Foundation Pad Marker', true)" title="Upload WTG Pad Number Photo Proof">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                      <span>Add Photo</span>
+                    </button>
+                  </div>
+                  <input type="text" class="form-control font-mono font-semibold" data-path="turbine.padNumber" id="f-pad-num" placeholder="e.g. KUT-035" style="margin-bottom: 6px;">
+                  <div id="pad-number-photos-container" class="table-photos-cell-wrap"></div>
                 </div>
 
                 <div class="form-group">
@@ -2886,12 +2900,12 @@
   <!-- APPLICATION SCRIPTS -->
   <script src="js/diagrams.js?v=3.1.1"></script>
   <script src="js/camera-manager.js?v=3.1.1"></script>
-  <script src="js/photo-manager.js?v=3.2.4"></script>
+  <script src="js/photo-manager.js?v=3.2.3"></script>
   <script src="js/sample-data.js?v=3.1.1"></script>
   <script src="js/logo-data.js?v=3.1.1"></script>
   <script src="js/report-template.js?v=3.1.6"></script>
-  <script src="js/pdf-exporter.js?v=3.2.3"></script>
-  <script src="js/app.js?v=3.2.9"></script>
+  <script src="js/pdf-exporter.js?v=3.2.2"></script>
+  <script src="js/app.js?v=3.2.8"></script>
 
 </body>
 </html>
