@@ -199,7 +199,7 @@ class ReportTemplate {
         const estimateRowMm = (b) => {
           const obsLen = String((b && b.observation) || '').length;
           const locLen = String((b && b.location) || '').length;
-          const extraLines = Math.max(0, Math.ceil(obsLen / 58) - 1, Math.ceil(locLen / 34) - 1);
+          const extraLines = Math.max(0, Math.ceil(obsLen / 48) - 1, Math.ceil(locLen / 30) - 1);
           return 7.5 + (extraLines * 3.8);
         };
 
@@ -745,9 +745,10 @@ class ReportTemplate {
         <table class="report-matrix-table">
           <thead>
             <tr>
-              <th style="width: 32%;">BEARING LOCATION</th>
-              <th style="width: 48%;">DAMAGE / FINDINGS</th>
-              <th style="width: 20%;">DECISION</th>
+              <th style="width: 28%;">BEARING LOCATION</th>
+              <th style="width: 40%;">DAMAGE / FINDINGS</th>
+              <th style="width: 18%;">DECISION</th>
+              <th style="width: 14%;">SEVERITY</th>
             </tr>
           </thead>
           <tbody>
@@ -756,6 +757,7 @@ class ReportTemplate {
                 <td class="font-semibold">${this.ed(this.safeVal(b.location, '-'), `bearingAssessment.${idx}.location`)}</td>
                 <td>${this.ed(this.safeVal(b.observation, '—'), `bearingAssessment.${idx}.observation`)}</td>
                 <td>${this.renderStatusBadge(b.assessment, `bearingAssessment.${idx}.assessment`)}</td>
+                <td>${this.renderSeverityBadge(b.severity)}</td>
               </tr>
             `).join('')}
           </tbody>
@@ -798,9 +800,10 @@ class ReportTemplate {
         <table class="report-matrix-table">
           <thead>
             <tr>
-              <th style="width: 32%;">BEARING LOCATION</th>
-              <th style="width: 48%;">DAMAGE / FINDINGS</th>
-              <th style="width: 20%;">DECISION</th>
+              <th style="width: 28%;">BEARING LOCATION</th>
+              <th style="width: 40%;">DAMAGE / FINDINGS</th>
+              <th style="width: 18%;">DECISION</th>
+              <th style="width: 14%;">SEVERITY</th>
             </tr>
           </thead>
           <tbody>
@@ -809,10 +812,11 @@ class ReportTemplate {
                 <td class="font-semibold">${this.ed(this.safeVal(b.location, '-'), `bearingAssessment.${idx}.location`)}</td>
                 <td>${this.ed(this.safeVal(b.observation, '—'), `bearingAssessment.${idx}.observation`)}</td>
                 <td>${this.renderStatusBadge(b.assessment, `bearingAssessment.${idx}.assessment`)}</td>
+                <td>${this.renderSeverityBadge(b.severity)}</td>
               </tr>
             `).join('') : `
               <tr>
-                <td colspan="3" style="text-align: center; color: #64748b; padding: 3mm;">No specific bearing damage or defects logged.</td>
+                <td colspan="4" style="text-align: center; color: #64748b; padding: 3mm;">No specific bearing damage or defects logged.</td>
               </tr>
             `}
           </tbody>

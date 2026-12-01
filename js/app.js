@@ -2710,6 +2710,8 @@ class DashboardApp {
       if (!b.id) b.id = `b_${i}_${(b.location || '').replace(/\s+/g, '_').toLowerCase()}`;
       const assessment = b.assessment || '';
       const decClass = assessment ? `dec-${assessment.toLowerCase().replace(/\s+/g, '-')}` : '';
+      const severity = b.severity || '';
+      const sevClass = severity ? `sev-${severity.toLowerCase()}` : '';
       const photos = PhotoManager.getPhotosByItemId(this.currentData.photos, b.id);
       const currentObs = b.observation || '';
       const isCustomObs = currentObs && !optionsList.includes(currentObs);
@@ -2756,6 +2758,14 @@ class DashboardApp {
             </select>
           </td>
           <td>
+            <select class="form-control severity-select ${sevClass}" onchange="app.updateBearingField('${b.id}', 'severity', this.value)" aria-label="Severity for ${b.location || 'bearing entry'}">
+              <option value="" ${!severity ? 'selected' : ''}>Select Severity</option>
+              <option value="High" ${severity === 'High' ? 'selected' : ''}>🔴 High</option>
+              <option value="Medium" ${severity === 'Medium' ? 'selected' : ''}>🟡 Medium</option>
+              <option value="Low" ${severity === 'Low' ? 'selected' : ''}>🟢 Low</option>
+            </select>
+          </td>
+          <td>
             ${photos.length > 0 ? `
               <div class="table-photos-cell-wrap">
                 ${photos.map((p, pIdx) => `
@@ -2792,7 +2802,8 @@ class DashboardApp {
       id: newId,
       location: '',
       observation: '',
-      assessment: ''
+      assessment: '',
+      severity: ''
     });
     this.renderBearingsTable();
     this.debouncedSaveAndRender();
@@ -2813,7 +2824,7 @@ class DashboardApp {
     const bearing = (this.currentData.bearingAssessment || []).find(b => b.id === id);
     if (bearing) {
       bearing[field] = value;
-      if (field === 'assessment') {
+      if (field === 'assessment' || field === 'severity') {
         this.renderBearingsTable();
       }
       this.debouncedSaveAndRender();
