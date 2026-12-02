@@ -6,6 +6,61 @@
 
 class ReportTemplate {
 
+  static TEMPLATES = [
+    {
+      id: 'classic',
+      name: 'Classic Standard',
+      badge: 'Default',
+      description: 'Existing OEM technical report layout with crisp slate borders and sky-blue accents.',
+      swatches: ['#0f172a', '#0284c7', '#f8fafc', '#ffffff']
+    },
+    {
+      id: 'midnight-copper',
+      name: 'Midnight & Copper',
+      badge: 'Concept 1',
+      description: 'Deep midnight navy headers and cover hero banner accented with warm brushed copper.',
+      swatches: ['#0a1430', '#182b63', '#c9693a', '#f5f4f1']
+    },
+    {
+      id: 'ocean-teal',
+      name: 'Ocean Teal & Sunrise',
+      badge: 'Concept 2',
+      description: 'Modern ocean-teal gradient cover panel paired with warm sunrise amber highlights.',
+      swatches: ['#0d7377', '#14a098', '#d97706', '#f0fdfa']
+    },
+    {
+      id: 'emerald-graphite',
+      name: 'Emerald & Graphite',
+      badge: 'Concept 3',
+      description: 'Executive graphite cover rail and high-contrast charcoal labels with emerald accents.',
+      swatches: ['#1e293b', '#059669', '#ecfdf5', '#ffffff']
+    }
+  ];
+
+  static getSelectedTemplate(overrideId = null) {
+    const validIds = this.TEMPLATES.map(t => t.id);
+    if (overrideId && validIds.includes(overrideId)) {
+      return overrideId;
+    }
+    if (typeof window !== 'undefined' && window.app && window.app.activeReportTemplate && validIds.includes(window.app.activeReportTemplate)) {
+      return window.app.activeReportTemplate;
+    }
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const uid = (typeof window !== 'undefined' && (window.app?.currentUser?.uid || window.firebaseService?.currentUser?.uid)) || '';
+        const scoped = uid ? localStorage.getItem(`thendral_pdf_template_${uid}`) : null;
+        const stored = scoped || localStorage.getItem('thendral_pdf_template');
+        if (stored && validIds.includes(stored)) return stored;
+      }
+    } catch (e) {}
+    return 'classic';
+  }
+
+  static getTemplateClass(templateId = null) {
+    const id = this.getSelectedTemplate(templateId);
+    return id === 'classic' ? '' : ` tpl-${id}`;
+  }
+
   /**
    * Safe data formatter helper to prevent undefined / null / NaN
    */
@@ -70,8 +125,9 @@ class ReportTemplate {
   /**
    * Builds the complete multi-page HTML document structure with dynamic A4 pagination
    */
-  static renderFullReport(data) {
+  static renderFullReport(data, templateIdOverride = null) {
     if (!data) return '<div style="padding: 20px; color: #dc2626; font-weight: 700; text-align: center;">No report data loaded.</div>';
+    const tplClass = this.getTemplateClass(templateIdOverride);
 
     // 1. Process uploaded photos for Photo Evidence section (Exclude only Report Info Cover Photo, deduplicate by photoId)
     const rawPhotos = (typeof PhotoManager !== 'undefined' && typeof PhotoManager.deduplicatePhotosById === 'function')
@@ -282,13 +338,13 @@ class ReportTemplate {
     let html = '';
 
     // Page 1: Dedicated Executive Cover Page
-    html += this.renderPage1Cover(data, totalPages);
+    html += this.renderPage1Cover(data, totalPages, tplClass);
 
     // Body Pages (Pages 2 to 1 + totalBodyPages)
     bodyPages.forEach((pageInfo, pageIdx) => {
       const pageNum = 2 + pageIdx;
       html += `
-        <div class="report-page" id="report-page-${pageNum}">
+        <div class="report-page${tplClass}" id="report-page-${pageNum}">
           ${this.renderHeader(data, 'SERVICE REPORT', pageInfo.subTitle)}
 
           <div class="page-body-container">
@@ -306,7 +362,7 @@ class ReportTemplate {
 
     // Dynamic Photo Pages (Pages only when photos are actually uploaded!)
     if (totalPhotoPages > 0) {
-      html += this.renderDynamicPhotoGalleries(data, totalPages, photoPages, sortedPhotos.length, 2 + totalBodyPages);
+      html += this.renderDynamicPhotoGalleries(data, totalPages, photoPages, sortedPhotos.length, 2 + totalBodyPages, tplClass);
     }
 
     return html;
@@ -384,7 +440,7 @@ class ReportTemplate {
   // ==========================================
   // PAGE 1: COVER PAGE
   // ==========================================
-  static renderPage1Cover(data, totalPages = 5) {
+  static renderPage1Cover(data, totalPages = 5, tplClass = '') {
     const meta = (data && data.meta) || {};
     const gen = (data && data.generalInfo) || {};
     const turb = (data && data.turbine) || {};
@@ -439,7 +495,7 @@ class ReportTemplate {
       : null;
 
     return `
-      <div class="report-page" id="report-page-1">
+      <div class="report-page${tplClass}" id="report-page-1">
         ${this.renderHeader(data, 'TECHNICAL SERVICE REPORT', 'GEARBOX BORESCOPE AUDIT & INSPECTION')}
 
         <div class="page-body-container">
@@ -1207,7 +1263,7 @@ class ReportTemplate {
   }
 
   // Renders dynamic photo pages with unbreakable cards
-  static renderDynamicPhotoGalleries(data, totalPages = 6, photoPages = [], totalPhotosCount = 0, startPageNum = 6) {
+  static renderDynamicPhotoGalleries(data, totalPages = 6, photoPages = [], totalPhotosCount = 0, startPageNum = 6, tplClass = '') {
     let html = '';
     const customSlots = (data && data.customSlots) || [];
 
@@ -1218,7 +1274,7 @@ class ReportTemplate {
       const rows = this.arrangePageRows(pagePhotos);
 
       html += `
-        <div class="report-page" id="report-page-${pageNum}">
+        <div class="report-page${tplClass}" id="report-page-${pageNum}">
           ${this.renderHeader(data, 'SERVICE REPORT', subTitle)}
 
           <div class="page-body-container">

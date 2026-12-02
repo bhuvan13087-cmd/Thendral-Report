@@ -191,8 +191,11 @@ class DashboardApp {
       'step-technical-inspection',
       'step-finalize-report',
       'step-history',
-      'step-users'
+      'step-users',
+      'step-settings'
     ];
+    this.activeReportTemplate = this.getSavedReportTemplate();
+    this.pendingReportTemplate = this.activeReportTemplate;
 
     this.usersSearchQuery = '';
     this.usersRoleFilter = 'all';
@@ -239,6 +242,7 @@ class DashboardApp {
         }
       });
       this.restoreSidebarState();
+      this.restoreReportTemplateSetting();
       this.updateSectionIndicators();
       this.setupFirebaseIntegration();
       this.updateReportsCountBadge();
@@ -401,6 +405,7 @@ class DashboardApp {
         await this._activeDraftLoadPromise;
 
         this.updateCloudSyncBadge('synced');
+        this.restoreReportTemplateSetting();
 
         // Restore active workspace section across refresh
         const savedSection = sessionStorage.getItem('thendral_active_section');
@@ -1399,7 +1404,8 @@ class DashboardApp {
       'step-review-release': { target: 'step-finalize-report', anchor: 'card-review-release' },
       'step-appendix': { target: 'step-finalize-report', anchor: 'card-appendix' },
       'step-history': { target: 'step-history', anchor: null },
-      'step-users': { target: 'step-users', anchor: null }
+      'step-users': { target: 'step-users', anchor: null },
+      'step-settings': { target: 'step-settings', anchor: null }
     };
 
     const resolved = SECTION_MAP[sectionId] || { target: sectionId, anchor: null };
@@ -1506,17 +1512,22 @@ class DashboardApp {
       Promise.resolve(this.renderUsersSection()).then(() => {
         if (navSeq === this._navSeq && !resolved.anchor) resetTop();
       });
+    } else if (targetSectionId === 'step-settings') {
+      this.renderSettingsSection();
+      if (!resolved.anchor) resetTop();
     }
   }
 
   nextSection() {
     const currentIndex = this.sections.indexOf(this.currentSection);
-    if (currentIndex < this.sections.length - 2) {
+    if (currentIndex >= 0 && currentIndex < 2) {
       this.switchSection(this.sections[currentIndex + 1]);
     } else if (this.currentSection === 'step-finalize-report') {
       this.openReleaseModal();
     } else if (this.currentSection === 'step-history') {
       this.createNewCleanReport();
+    } else if (this.currentSection === 'step-settings') {
+      this.saveReportTemplateSetting();
     }
   }
 
@@ -1538,11 +1549,12 @@ class DashboardApp {
       'step-technical-inspection': 'Stage 02 • Technical Inspection',
       'step-finalize-report': 'Stage 03 • Findings, Evidence & Final Report',
       'step-history': 'Archive • Saved Reports History',
-      'step-users': 'Admin • User & Team Management'
+      'step-users': 'Admin • User & Team Management',
+      'step-settings': 'Settings • PDF Report Templates'
     };
 
     if (indicator) {
-      if (this.currentSection === 'step-history' || this.currentSection === 'step-users') {
+      if (this.currentSection === 'step-history' || this.currentSection === 'step-users' || this.currentSection === 'step-settings') {
         indicator.innerText = titles[this.currentSection] || '';
       } else {
         const stageNum = currentIndex + 1; // 1, 2, 3
@@ -1553,7 +1565,7 @@ class DashboardApp {
     const pipsWrap = document.getElementById('footbar-pips');
     if (pipsWrap) {
       const pipNodes = pipsWrap.querySelectorAll('i');
-      const activeCount = (this.currentSection === 'step-history' || this.currentSection === 'step-users') ? 3 : Math.max(1, Math.min(3, currentIndex + 1));
+      const activeCount = (this.currentSection === 'step-history' || this.currentSection === 'step-users' || this.currentSection === 'step-settings') ? 3 : Math.max(1, Math.min(3, currentIndex + 1));
       pipNodes.forEach((pip, idx) => {
         pip.classList.toggle('on', idx < activeCount);
       });
@@ -1570,6 +1582,8 @@ class DashboardApp {
         nextBtn.innerHTML = `+ New Report →`;
       } else if (this.currentSection === 'step-users') {
         nextBtn.innerHTML = `+ Create User →`;
+      } else if (this.currentSection === 'step-settings') {
+        nextBtn.innerHTML = `💾 Save Template →`;
       } else {
         nextBtn.innerHTML = `Save & Continue →`;
       }
@@ -5180,7 +5194,7 @@ class DashboardApp {
     }
   }
 
-  renderPreview(force = false) {
+  renderPreview(force = false, templateOverride = null) {
     const modal = document.getElementById('report-modal');
     const isModalVisible = modal && modal.classList.contains('active');
     if (!isModalVisible && !force) {
@@ -5190,7 +5204,8 @@ class DashboardApp {
     const container = document.getElementById('report-preview-container');
     if (!container) return;
     try {
-      container.innerHTML = ReportTemplate.renderFullReport(this.currentData);
+      const tplId = templateOverride || this.activeReportTemplate || this.getSavedReportTemplate();
+      container.innerHTML = ReportTemplate.renderFullReport(this.currentData, tplId);
       if (this.isEditPreviewMode) {
         container.classList.add('edit-preview-active');
         this.initPreviewInlineEditing();
@@ -6030,6 +6045,180 @@ class DashboardApp {
       console.error('Error deleting user:', err);
       this.showToast(`⚠️ Error: ${err.message}`);
     }
+  }
+
+  // ==========================================
+  // SETTINGS: PDF REPORT TEMPLATE PREFERENCES
+  // ==========================================
+  getSavedReportTemplate() {
+    const validIds = (typeof ReportTemplate !== 'undefined' && Array.isArray(ReportTemplate.TEMPLATES))
+      ? ReportTemplate.TEMPLATES.map(t => t.id)
+      : ['classic', 'midnight-copper', 'ocean-teal', 'emerald-graphite'];
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const uid = this.currentUser?.uid || window.firebaseService?.currentUser?.uid || '';
+        const scoped = uid ? localStorage.getItem(`thendral_pdf_template_${uid}`) : null;
+        const stored = scoped || localStorage.getItem('thendral_pdf_template');
+        if (stored && validIds.includes(stored)) {
+          return stored;
+        }
+      }
+    } catch (e) {}
+    return 'classic';
+  }
+
+  restoreReportTemplateSetting() {
+    const saved = this.getSavedReportTemplate();
+    this.activeReportTemplate = saved;
+    this.pendingReportTemplate = saved;
+    if (this.currentSection === 'step-settings') {
+      this.renderSettingsSection();
+    }
+  }
+
+  renderSettingsSection() {
+    const grid = document.getElementById('settings-template-grid');
+    const statusBadge = document.getElementById('settings-template-status');
+    const saveBtn = document.getElementById('btn-save-report-template');
+    if (!grid || typeof ReportTemplate === 'undefined') return;
+
+    const savedId = this.activeReportTemplate || this.getSavedReportTemplate();
+    const selectedId = this.pendingReportTemplate || savedId;
+    const templates = ReportTemplate.TEMPLATES || [];
+    const savedObj = templates.find(t => t.id === savedId) || templates[0];
+    const hasUnsaved = selectedId !== savedId;
+
+    if (statusBadge) {
+      statusBadge.className = hasUnsaved ? 'settings-template-status is-unsaved' : 'settings-template-status';
+      statusBadge.textContent = hasUnsaved
+        ? `Pending Save (Active: ${savedObj.name})`
+        : `Active: ${savedObj.name}`;
+    }
+
+    if (saveBtn) {
+      saveBtn.textContent = hasUnsaved ? '💾 Save Template' : '✓ Saved';
+    }
+
+    grid.innerHTML = templates.map(tpl => {
+      const isSelected = tpl.id === selectedId;
+      const isSaved = tpl.id === savedId;
+      return `
+        <div class="template-option-card ${isSelected ? 'is-selected' : ''}" onclick="app.selectReportTemplate('${tpl.id}')" role="button" tabindex="0">
+          <div class="template-card-badges">
+            <span class="template-concept-tag">${tpl.badge}</span>
+            ${isSaved ? '<span class="template-active-pill">✓ Active</span>' : (isSelected ? '<span class="template-active-pill" style="background:#fffbeb;color:#b45309;border-color:#fde68a;">Selected</span>' : '')}
+          </div>
+          <div class="template-mini-mockup mock-${tpl.id}">
+            <div class="tpl-mock-hdr">
+              <span>THENDRAL</span>
+              <span>A4</span>
+            </div>
+            <div class="tpl-mock-hero">SERVICE REPORT</div>
+            <div class="tpl-mock-rows">
+              <span class="lbl"></span><span></span>
+              <span class="lbl"></span><span></span>
+              <span class="lbl"></span><span></span>
+            </div>
+            <div class="tpl-mock-foot"></div>
+          </div>
+          <div class="template-swatches">
+            ${tpl.swatches.map(hex => `<span class="template-swatch-dot" style="background:${hex};" title="${hex}"></span>`).join('')}
+          </div>
+          <div class="template-option-title">${tpl.name}</div>
+          <div class="template-option-desc">${tpl.description}</div>
+          <div class="template-option-actions">
+            <button type="button" class="btn ${isSelected ? 'btn-primary' : 'btn-outline'} btn-sm" style="flex:1;" onclick="event.stopPropagation(); app.selectReportTemplate('${tpl.id}')">
+              ${isSelected ? '✓ Selected' : 'Select'}
+            </button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="event.stopPropagation(); app.previewReportTemplate('${tpl.id}')">
+              👁️ Preview
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    this.renderSettingsTemplatePreview(selectedId);
+  }
+
+  selectReportTemplate(templateId) {
+    this.pendingReportTemplate = templateId;
+    this.renderSettingsSection();
+  }
+
+  previewReportTemplate(templateId) {
+    this.pendingReportTemplate = templateId;
+    this.renderSettingsSection();
+    const previewEl = document.getElementById('settings-template-live-preview');
+    if (previewEl) {
+      previewEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }
+
+  renderSettingsTemplatePreview(templateId) {
+    const container = document.getElementById('settings-template-live-preview');
+    const subEl = document.getElementById('settings-preview-subtitle');
+    if (!container || typeof ReportTemplate === 'undefined') return;
+
+    const templates = ReportTemplate.TEMPLATES || [];
+    const tplObj = templates.find(t => t.id === templateId) || templates[0];
+    if (subEl) {
+      subEl.textContent = `Previewing "${tplObj.name}" (${tplObj.badge}) using ${this.currentData ? 'your active report data' : 'sample report data'}`;
+    }
+
+    const previewData = this.currentData || (typeof SAMPLE_REPORTS !== 'undefined' ? SAMPLE_REPORTS.standard_gearbox_report || SAMPLE_REPORTS.clean_blank_report : null);
+    if (!previewData) return;
+
+    const fullHtml = ReportTemplate.renderFullReport(previewData, templateId);
+    // Show first 2 pages (Cover + Technical Info) cleanly in the Settings live preview pane
+    const tempWrap = document.createElement('div');
+    tempWrap.innerHTML = fullHtml;
+    const pages = Array.from(tempWrap.querySelectorAll('.report-page')).slice(0, 2);
+    container.innerHTML = pages.map(p => p.outerHTML).join('');
+  }
+
+  openTemplateFullPreview(templateId = null) {
+    const tplId = templateId || this.pendingReportTemplate || this.activeReportTemplate || 'classic';
+    if (this.currentData) {
+      this.syncFormToCurrentData();
+    }
+    const modal = document.getElementById('report-modal');
+    if (modal) modal.classList.add('active');
+    if (this.currentData) {
+      this.renderPreview(true, tplId);
+    } else if (typeof SAMPLE_REPORTS !== 'undefined') {
+      const container = document.getElementById('report-preview-container');
+      const previewData = SAMPLE_REPORTS.standard_gearbox_report || SAMPLE_REPORTS.clean_blank_report;
+      if (container && previewData) {
+        container.innerHTML = ReportTemplate.renderFullReport(previewData, tplId);
+        this.applyZoom();
+        this.updateModalPageSelector();
+      }
+    }
+  }
+
+  saveReportTemplateSetting() {
+    const chosenId = this.pendingReportTemplate || this.activeReportTemplate || 'classic';
+    const templates = (typeof ReportTemplate !== 'undefined' && ReportTemplate.TEMPLATES) || [];
+    const chosenObj = templates.find(t => t.id === chosenId);
+    if (!chosenObj) return;
+
+    this.activeReportTemplate = chosenId;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('thendral_pdf_template', chosenId);
+        const uid = this.currentUser?.uid || window.firebaseService?.currentUser?.uid || '';
+        if (uid) {
+          localStorage.setItem(`thendral_pdf_template_${uid}`, chosenId);
+        }
+      }
+    } catch (e) {
+      console.warn('Could not save report template preference:', e);
+    }
+
+    this.renderSettingsSection();
+    this.renderPreview();
+    this.showToast(`✓ Report template "${chosenObj.name}" saved.`);
   }
 }
 

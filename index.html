@@ -14,8 +14,8 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
 
   <!-- Application Stylesheets -->
-  <link rel="stylesheet" href="styles/main.css?v=3.2.6">
-  <link rel="stylesheet" href="styles/print.css?v=3.1.3">
+  <link rel="stylesheet" href="styles/main.css?v=3.2.7">
+  <link rel="stylesheet" href="styles/print.css?v=3.1.4">
 
   <!-- Early Persistent Session State Initializer -->
   <script>
@@ -346,6 +346,21 @@
               <span class="nav-step-title">User Management</span>
             </div>
             <span class="step-state-badge state-complete" id="badge-step-users" style="display:none;">Admin</span>
+          </a>
+
+          <!-- WORKSPACE SETTINGS (Accessible to all users) -->
+          <div class="nav-group-header" id="nav-group-settings">
+            <span class="nav-group-label">Preferences</span>
+          </div>
+
+          <a class="nav-step-item" id="nav-step-settings" onclick="app.switchSection('step-settings')">
+            <div class="nav-step-left">
+              <span class="nav-tile">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              </span>
+              <span class="nav-step-title">Settings</span>
+            </div>
+            <span class="step-state-badge state-complete" id="badge-step-settings" style="display:none;">✓</span>
           </a>
 
         </nav>
@@ -1981,6 +1996,58 @@
           </div>
         </section>
 
+        <!-- ==========================================
+             SETTINGS DASHBOARD: PDF REPORT TEMPLATES
+             ========================================== -->
+        <section class="workspace-section" id="step-settings">
+          <div class="settings-container">
+            <div class="section-banner-header">
+              <div class="banner-step-badge">Settings</div>
+              <div>
+                <h1 class="banner-title">Workspace Settings</h1>
+                <p class="banner-subtitle">Choose the visual presentation template used when generating and previewing A4 PDF service reports. Data, pagination, and saved drafts remain unchanged.</p>
+              </div>
+            </div>
+
+            <div class="form-card" id="card-report-templates">
+              <div class="form-card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+                <div>
+                  <span class="form-card-title">PDF Report Template Selection</span>
+                  <div style="font-size: 0.8rem; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Select and preview any of the four report visual designs, then click Save Template to apply.</div>
+                </div>
+                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                  <span id="settings-template-status" class="settings-template-status">Active: Classic Standard</span>
+                  <button type="button" id="btn-save-report-template" class="btn btn-primary btn-sm" onclick="app.saveReportTemplateSetting()">
+                    💾 Save Template
+                  </button>
+                </div>
+              </div>
+              <div class="form-card-body">
+                <div id="settings-template-grid" class="template-cards-grid">
+                  <!-- Populated dynamically via app.renderSettingsSection() -->
+                </div>
+              </div>
+            </div>
+
+            <div class="form-card" style="margin-top: 20px;">
+              <div class="form-card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                <div>
+                  <span class="form-card-title">Live Template Preview</span>
+                  <div id="settings-preview-subtitle" style="font-size: 0.8rem; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Previewing Classic Standard using current report data</div>
+                </div>
+                <button type="button" class="btn btn-outline btn-sm" onclick="app.openTemplateFullPreview()">
+                  👁️ Full-Screen Preview
+                </button>
+              </div>
+              <div class="form-card-body" style="background: #e2e8f0; padding: 20px; overflow-x: auto;">
+                <div id="settings-template-live-preview" class="settings-template-live-preview">
+                  <!-- Rendered dynamically via app.renderSettingsTemplatePreview() -->
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
       </div>
 
       <!-- WORKSPACE BOTTOM STEPPER NAVIGATION -->
@@ -2688,9 +2755,9 @@
   <script src="js/photo-manager.js?v=3.2.4"></script>
   <script src="js/sample-data.js?v=3.1.2"></script>
   <script src="js/logo-data.js?v=3.1.1"></script>
-  <script src="js/report-template.js?v=3.1.9"></script>
+  <script src="js/report-template.js?v=3.2.0"></script>
   <script src="js/pdf-exporter.js?v=3.2.2"></script>
-  <script src="js/app.js?v=3.3.2"></script>
+  <script src="js/app.js?v=3.3.3"></script>
 
 </body>
 </html>

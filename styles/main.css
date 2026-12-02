@@ -6467,3 +6467,282 @@ textarea.form-control {
     justify-content: space-between;
   }
 }
+
+/* ==========================================================================
+   WORKSPACE SETTINGS & PDF REPORT TEMPLATE SELECTOR
+   ========================================================================== */
+.settings-container {
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.settings-template-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #a7f3d0;
+}
+
+.settings-template-status.is-unsaved {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fde68a;
+}
+
+.template-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 1180px) {
+  .template-cards-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .template-cards-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.template-option-card {
+  display: flex;
+  flex-direction: column;
+  border: 2px solid var(--border-subtle, #e2dfd9);
+  border-radius: var(--radius-lg, 14px);
+  background: #ffffff;
+  padding: 14px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+  position: relative;
+}
+
+.template-option-card:hover {
+  border-color: #94a3b8;
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px rgba(15, 29, 68, 0.08);
+}
+
+.template-option-card.is-selected {
+  border-color: #c9693a;
+  box-shadow: 0 0 0 3px rgba(201, 105, 58, 0.18), 0 8px 22px rgba(15, 29, 68, 0.1);
+}
+
+.template-card-badges {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+  gap: 6px;
+}
+
+.template-concept-tag {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--text-muted, #64748b);
+  background: var(--stone-100, #f1f5f9);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.template-active-pill {
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #065f46;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.template-mini-mockup {
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  height: 146px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+  overflow: hidden;
+  position: relative;
+}
+
+.tpl-mock-hdr {
+  height: 16px;
+  border-radius: 3px;
+  background: #ffffff;
+  border: 1px solid #0f172a;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 5px;
+  font-size: 6px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.tpl-mock-hero {
+  border-radius: 4px;
+  padding: 10px 6px;
+  text-align: center;
+  font-size: 8.5px;
+  font-weight: 900;
+  letter-spacing: 0.4px;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+}
+
+.tpl-mock-rows {
+  display: grid;
+  grid-template-columns: 36% 64%;
+  gap: 3px;
+  margin-top: auto;
+}
+
+.tpl-mock-rows span {
+  height: 7px;
+  border-radius: 2px;
+  background: #e2e8f0;
+}
+
+.tpl-mock-rows span.lbl {
+  background: #f1f5f9;
+}
+
+.tpl-mock-foot {
+  height: 10px;
+  border-radius: 2px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+}
+
+/* Mockup Theme Variants */
+.template-mini-mockup.mock-midnight-copper .tpl-mock-hdr {
+  background: linear-gradient(90deg, #0a1430, #182b63);
+  border-color: #0a1430;
+  color: #ffffff;
+}
+.template-mini-mockup.mock-midnight-copper .tpl-mock-hero {
+  background: linear-gradient(135deg, #0a1430, #182b63);
+  color: #ffffff;
+  border: none;
+  border-bottom: 2.5px solid #c9693a;
+}
+.template-mini-mockup.mock-midnight-copper .tpl-mock-rows span.lbl {
+  background: #e3e8f6;
+}
+.template-mini-mockup.mock-midnight-copper .tpl-mock-foot {
+  border-top: 2px solid #c9693a;
+}
+
+.template-mini-mockup.mock-ocean-teal .tpl-mock-hdr {
+  border-color: #0d7377;
+  color: #0a5c5f;
+}
+.template-mini-mockup.mock-ocean-teal .tpl-mock-hero {
+  background: linear-gradient(135deg, #0d7377, #14a098);
+  color: #ffffff;
+  border: none;
+  border-radius: 6px;
+  border-bottom: 2.5px solid #f2994a;
+}
+.template-mini-mockup.mock-ocean-teal .tpl-mock-rows span.lbl {
+  background: #ccfbf1;
+}
+.template-mini-mockup.mock-ocean-teal .tpl-mock-foot {
+  background: linear-gradient(90deg, #e6f7f7, #fef3c7);
+  border-color: #0d7377;
+}
+
+.template-mini-mockup.mock-emerald-graphite {
+  padding-left: 20px;
+}
+.template-mini-mockup.mock-emerald-graphite::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 13px;
+  background: #1e293b;
+  border-right: 2px solid #059669;
+}
+.template-mini-mockup.mock-emerald-graphite .tpl-mock-hdr {
+  background: #1e293b;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+.template-mini-mockup.mock-emerald-graphite .tpl-mock-hero {
+  text-align: left;
+  border: none;
+  border-left: 3px solid #059669;
+  background: #f8fafc;
+  color: #0f172a;
+}
+.template-mini-mockup.mock-emerald-graphite .tpl-mock-rows span.lbl {
+  background: #1e293b;
+}
+.template-mini-mockup.mock-emerald-graphite .tpl-mock-foot {
+  border-left: 3px solid #059669;
+}
+
+.template-swatches {
+  display: flex;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.template-swatch-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid rgba(15, 23, 42, 0.15);
+}
+
+.template-option-title {
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: var(--text-heading, #0f1d44);
+  margin-bottom: 4px;
+}
+
+.template-option-desc {
+  font-size: 0.78rem;
+  color: var(--text-muted, #64748b);
+  line-height: 1.4;
+  flex: 1;
+  margin-bottom: 12px;
+}
+
+.template-option-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.settings-template-live-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  max-height: 680px;
+  overflow-y: auto;
+}
+
+.settings-template-live-preview .report-page {
+  margin: 0 auto;
+  transform: scale(0.76);
+  transform-origin: top center;
+  margin-bottom: -68mm;
+}
