@@ -6053,7 +6053,7 @@ class DashboardApp {
   getSavedReportTemplate() {
     const validIds = (typeof ReportTemplate !== 'undefined' && Array.isArray(ReportTemplate.TEMPLATES))
       ? ReportTemplate.TEMPLATES.map(t => t.id)
-      : ['classic', 'midnight-copper', 'ocean-teal', 'emerald-graphite'];
+      : ['classic', 'midnight-copper', 'ocean-teal', 'indigo-sky'];
     try {
       if (typeof localStorage !== 'undefined') {
         const uid = this.currentUser?.uid || window.firebaseService?.currentUser?.uid || '';

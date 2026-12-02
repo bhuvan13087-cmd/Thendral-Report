@@ -6665,36 +6665,23 @@ textarea.form-control {
   border-color: #0d7377;
 }
 
-.template-mini-mockup.mock-emerald-graphite {
-  padding-left: 20px;
-}
-.template-mini-mockup.mock-emerald-graphite::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 13px;
-  background: #1e293b;
-  border-right: 2px solid #059669;
-}
-.template-mini-mockup.mock-emerald-graphite .tpl-mock-hdr {
-  background: #1e293b;
-  border-color: #0f172a;
+.template-mini-mockup.mock-indigo-sky .tpl-mock-hdr {
+  background: linear-gradient(90deg, #312e81, #2563eb, #0ea5e9);
+  border-color: #312e81;
   color: #ffffff;
 }
-.template-mini-mockup.mock-emerald-graphite .tpl-mock-hero {
-  text-align: left;
+.template-mini-mockup.mock-indigo-sky .tpl-mock-hero {
+  background: linear-gradient(135deg, #312e81, #2563eb, #0ea5e9);
+  color: #ffffff;
   border: none;
-  border-left: 3px solid #059669;
-  background: #f8fafc;
-  color: #0f172a;
+  border-bottom: 2.5px solid #38bdf8;
 }
-.template-mini-mockup.mock-emerald-graphite .tpl-mock-rows span.lbl {
-  background: #1e293b;
+.template-mini-mockup.mock-indigo-sky .tpl-mock-rows span.lbl {
+  background: #eef2ff;
 }
-.template-mini-mockup.mock-emerald-graphite .tpl-mock-foot {
-  border-left: 3px solid #059669;
+.template-mini-mockup.mock-indigo-sky .tpl-mock-foot {
+  background: linear-gradient(90deg, #312e81, #2563eb);
+  border: none;
 }
 
 .template-swatches {
@@ -6735,14 +6722,13 @@ textarea.form-control {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 18px;
-  max-height: 680px;
+  gap: 24px;
+  max-height: 700px;
   overflow-y: auto;
+  padding-bottom: 24px;
 }
 
 .settings-template-live-preview .report-page {
   margin: 0 auto;
-  transform: scale(0.76);
-  transform-origin: top center;
-  margin-bottom: -68mm;
+  zoom: 0.76;
 }

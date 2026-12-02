@@ -29,11 +29,11 @@ class ReportTemplate {
       swatches: ['#0d7377', '#14a098', '#d97706', '#f0fdfa']
     },
     {
-      id: 'emerald-graphite',
-      name: 'Emerald & Graphite',
+      id: 'indigo-sky',
+      name: 'Indigo & Sky',
       badge: 'Concept 3',
-      description: 'Executive graphite cover rail and high-contrast charcoal labels with emerald accents.',
-      swatches: ['#1e293b', '#059669', '#ecfdf5', '#ffffff']
+      description: 'Vibrant indigo-to-sky angled gradient hero banner with crisp cobalt accents.',
+      swatches: ['#312e81', '#0284c7', '#e0f2fe', '#ffffff']
     }
   ];
 

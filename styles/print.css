@@ -1140,7 +1140,7 @@
     box-shadow: none !important;
     margin: 0 !important;
     padding: 6mm 8mm 5mm 8mm !important;
-    border: 1.2px solid #0f172a !important;
+    border: 1.2px solid #0f172a;
     page-break-after: always !important;
     page-break-inside: avoid !important;
     break-after: page !important;
@@ -1176,7 +1176,7 @@
 #temp-pdf-export-container.pdf-export-mode .report-page {
   margin: 0 !important;
   box-shadow: none !important;
-  border: 1.2px solid #0f172a !important;
+  border: 1.2px solid #0f172a;
   page-break-after: always !important;
   page-break-inside: avoid !important;
   break-after: page !important;
@@ -1195,23 +1195,33 @@
    ========================================================================== */
 .report-page.tpl-midnight-copper,
 .report-page.tpl-ocean-teal,
-.report-page.tpl-emerald-graphite {
+.report-page.tpl-indigo-sky {
   -webkit-print-color-adjust: exact !important;
   print-color-adjust: exact !important;
 }
 
-/* --- TEMPLATE 1: MIDNIGHT & COPPER --- */
+/* --- TEMPLATE 1: MIDNIGHT & COPPER (Full-bleed Navy Header + Hero + Copper Rules) --- */
 .report-page.tpl-midnight-copper {
-  border-color: #0a1430;
+  border-color: #0a1430 !important;
 }
 .report-page.tpl-midnight-copper .report-page-header {
   background: linear-gradient(90deg, #0a1430 0%, #182b63 100%);
-  border-color: #0a1430;
+  border: none;
+  border-bottom: 1.2px solid #0a1430;
   color: #ffffff;
+  margin: -6mm -8mm 0 -8mm;
+  width: calc(100% + 16mm);
+  padding: 2.5mm 8mm 1.5mm 8mm;
+  height: auto;
+  min-height: 48px;
+  grid-template-columns: 112px 1fr 172px;
+  box-sizing: border-box;
 }
 .report-page.tpl-midnight-copper .header-logo-box {
-  border-right-color: #c9693a;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 4px;
   background: #ffffff;
+  height: 36px;
 }
 .report-page.tpl-midnight-copper .header-company-name {
   color: #ffffff;
@@ -1220,8 +1230,9 @@
   color: #e8935f;
 }
 .report-page.tpl-midnight-copper .header-right-meta {
-  background: #0a1430;
-  border-left-color: #25408a;
+  background: rgba(10, 20, 48, 0.65);
+  border-left: 1px solid #25408a;
+  border-radius: 3px;
 }
 .report-page.tpl-midnight-copper .header-right-meta .meta-lbl {
   color: #9fb0e3;
@@ -1231,9 +1242,13 @@
 }
 .report-page.tpl-midnight-copper .report-doc-id-bar {
   background: #182b63;
-  border-color: #0a1430;
-  border-bottom: 2px solid #c9693a;
+  border: none;
+  border-bottom: 2.2px solid #c9693a;
   color: #e2e8f0;
+  margin: 0 -8mm 0 -8mm;
+  width: calc(100% + 16mm);
+  padding: 2.5px 10mm;
+  box-sizing: border-box;
 }
 .report-page.tpl-midnight-copper .doc-id-item {
   color: #ffffff;
@@ -1241,13 +1256,20 @@
 .report-page.tpl-midnight-copper .doc-id-date {
   color: #f3c9b3;
 }
+#report-page-1.tpl-midnight-copper .page-body-container,
+#report-page-1.tpl-midnight-copper .cover-page-main {
+  overflow: visible;
+}
 .report-page.tpl-midnight-copper .cover-title-section {
-  width: 100%;
+  width: calc(100% + 16mm);
+  margin: 0 -8mm;
   background: linear-gradient(135deg, #0a1430 0%, #182b63 100%);
-  padding: 5.5mm 6mm;
-  border-bottom: 3px solid #c9693a;
-  border-radius: 3px;
+  padding: 14mm 10mm;
+  border-bottom: 3.5px solid #c9693a;
   box-sizing: border-box;
+}
+.report-page.tpl-midnight-copper .cover-page-main:has(.cover-illustration-box) .cover-title-section {
+  padding: 6mm 10mm;
 }
 .report-page.tpl-midnight-copper .cover-doc-title {
   color: #ffffff;
@@ -1265,9 +1287,13 @@
   border-right-color: #182b63;
 }
 .report-page.tpl-midnight-copper .cover-company-box {
-  background: #ffffff;
-  border-color: #cbd5e1;
+  width: calc(100% + 16mm);
+  margin: 1mm -8mm 0 -8mm;
+  background: #f8fafc;
+  border: none;
   border-top: 2.5px solid #c9693a;
+  border-bottom: 1px solid #cbd5e1;
+  padding: 3.5mm 10mm;
 }
 .report-page.tpl-midnight-copper .company-legal-name {
   color: #0f1d44;
@@ -1275,7 +1301,7 @@
 .report-page.tpl-midnight-copper .section-title {
   background: #0f1d44;
   color: #ffffff;
-  padding: 1.5px 6px;
+  padding: 2px 7px;
   border-bottom: 2px solid #c9693a;
 }
 .report-page.tpl-midnight-copper .report-spec-table {
@@ -1317,9 +1343,9 @@
   color: #0f1d44;
 }
 
-/* --- TEMPLATE 2: OCEAN TEAL & SUNRISE --- */
+/* --- TEMPLATE 2: OCEAN TEAL & SUNRISE (Thin Accent Border Frame + Rounded Teal Hero) --- */
 .report-page.tpl-ocean-teal {
-  border-color: #0d7377;
+  border: 2px solid #e08e36 !important;
 }
 .report-page.tpl-ocean-teal .report-page-header {
   background: #ffffff;
@@ -1355,11 +1381,14 @@
 }
 .report-page.tpl-ocean-teal .cover-title-section {
   width: 100%;
-  background: linear-gradient(135deg, #0d7377 0%, #14a098 100%);
-  padding: 5.5mm 6mm;
-  border-radius: 6px;
-  border-bottom: 3px solid #f2994a;
+  background: linear-gradient(135deg, #0a5c5f 0%, #14a098 100%);
+  padding: 13mm 8mm;
+  border-radius: 7px;
+  border-bottom: 3.5px solid #f2994a;
   box-sizing: border-box;
+}
+.report-page.tpl-ocean-teal .cover-page-main:has(.cover-illustration-box) .cover-title-section {
+  padding: 6mm 8mm;
 }
 .report-page.tpl-ocean-teal .cover-doc-title {
   color: #ffffff;
@@ -1377,8 +1406,8 @@
 }
 .report-page.tpl-ocean-teal .cover-company-box {
   background: linear-gradient(90deg, #e6f7f7 0%, #fef3c7 100%);
-  border-color: #0d7377;
-  border-radius: 5px;
+  border-color: #14a098;
+  border-radius: 6px;
 }
 .report-page.tpl-ocean-teal .company-legal-name {
   color: #0a5c5f;
@@ -1386,7 +1415,7 @@
 .report-page.tpl-ocean-teal .section-title {
   color: #0a5c5f;
   border-bottom: 2px solid #14a098;
-  border-left: 3.5px solid #d97706;
+  border-left: 3.5px solid #e08e36;
   padding-left: 5px;
 }
 .report-page.tpl-ocean-teal .report-spec-table {
@@ -1412,7 +1441,7 @@
   border-bottom-color: #0d7377;
 }
 .report-page.tpl-ocean-teal .remarks-callout {
-  border-left-color: #d97706;
+  border-left-color: #e08e36;
   background: #fffbeb;
 }
 .report-page.tpl-ocean-teal .photo-evidence-header-banner {
@@ -1423,125 +1452,148 @@
   color: #0a5c5f;
 }
 
-/* --- TEMPLATE 3: EMERALD & GRAPHITE --- */
-.report-page.tpl-emerald-graphite {
-  border-color: #1e293b;
+/* --- TEMPLATE 3: INDIGO & SKY (Full-bleed Indigo-Sky Gradient Header + Hero) --- */
+.report-page.tpl-indigo-sky {
+  border-color: #312e81 !important;
 }
-.report-page.tpl-emerald-graphite .report-page-header {
-  background: #1e293b;
-  border-color: #0f172a;
+.report-page.tpl-indigo-sky .report-page-header {
+  background: linear-gradient(90deg, #312e81 0%, #2563eb 65%, #0ea5e9 100%);
+  border: none;
+  border-bottom: 1.2px solid #1e1b4b;
   color: #ffffff;
-}
-.report-page.tpl-emerald-graphite .header-logo-box {
-  border-right-color: #059669;
-  background: #ffffff;
-}
-.report-page.tpl-emerald-graphite .header-company-name {
-  color: #ffffff;
-}
-.report-page.tpl-emerald-graphite .header-sub-bar {
-  color: #34d399;
-}
-.report-page.tpl-emerald-graphite .header-right-meta {
-  background: #0f172a;
-  border-left-color: #334155;
-}
-.report-page.tpl-emerald-graphite .header-right-meta .meta-lbl {
-  color: #94a3b8;
-}
-.report-page.tpl-emerald-graphite .header-right-meta .meta-val {
-  color: #ffffff;
-}
-.report-page.tpl-emerald-graphite .report-doc-id-bar {
-  background: #0f172a;
-  border-color: #0f172a;
-  border-bottom: 2px solid #059669;
-  color: #cbd5e1;
-}
-.report-page.tpl-emerald-graphite .doc-id-item {
-  color: #f8fafc;
-}
-.report-page.tpl-emerald-graphite .doc-id-date {
-  color: #34d399;
-}
-#report-page-1.tpl-emerald-graphite .cover-page-main {
-  border-left: 10mm solid #1e293b;
-  padding-left: 6mm;
-  box-shadow: inset 1.5mm 0 0 #059669;
-}
-.report-page.tpl-emerald-graphite .cover-title-section {
-  width: 100%;
-  align-items: flex-start;
-  text-align: left;
-  border-left: 3.5px solid #059669;
-  padding: 2mm 4mm;
-  background: #f8fafc;
+  margin: -6mm -8mm 0 -8mm;
+  width: calc(100% + 16mm);
+  padding: 2.5mm 8mm 1.5mm 8mm;
+  height: auto;
+  min-height: 48px;
+  grid-template-columns: 112px 1fr 172px;
   box-sizing: border-box;
 }
-.report-page.tpl-emerald-graphite .cover-doc-title {
-  color: #0f172a;
-}
-.report-page.tpl-emerald-graphite .cover-gearbox-id {
-  color: #059669;
-}
-.report-page.tpl-emerald-graphite .cover-meta-summary-table {
-  border-color: #1e293b;
-}
-.report-page.tpl-emerald-graphite .cover-meta-summary-table .c-lbl {
-  background: #1e293b;
-  color: #ffffff;
-  border-right-color: #059669;
-}
-.report-page.tpl-emerald-graphite .cover-company-box {
+.report-page.tpl-indigo-sky .header-logo-box {
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 4px;
   background: #ffffff;
-  border-color: #1e293b;
-  border-left: 3.5px solid #059669;
+  height: 36px;
 }
-.report-page.tpl-emerald-graphite .company-legal-name {
-  color: #0f172a;
-}
-.report-page.tpl-emerald-graphite .section-title {
-  background: #1e293b;
-  color: #ffffff;
-  padding: 1.5px 6px;
-  border-bottom: 2px solid #059669;
-}
-.report-page.tpl-emerald-graphite .report-spec-table {
-  border-color: #1e293b;
-}
-.report-page.tpl-emerald-graphite .report-spec-table .tbl-lbl {
-  background: #1e293b;
-  color: #f8fafc;
-  border-color: #334155;
-}
-.report-page.tpl-emerald-graphite .report-matrix-table {
-  border-color: #1e293b;
-}
-.report-page.tpl-emerald-graphite .report-matrix-table th {
-  background: #1e293b;
-  border-color: #0f172a;
-  border-bottom: 2px solid #059669;
-}
-.report-page.tpl-emerald-graphite .work-performed-card {
-  border-color: #1e293b;
-}
-.report-page.tpl-emerald-graphite .work-card-header {
-  background: #1e293b;
-  color: #ffffff;
-  border-bottom: 2px solid #059669;
-}
-.report-page.tpl-emerald-graphite .remarks-callout {
-  border-left-color: #059669;
-  background: #ecfdf5;
-}
-.report-page.tpl-emerald-graphite .photo-evidence-header-banner {
-  background: #1e293b;
-  border-color: #0f172a;
+.report-page.tpl-indigo-sky .header-company-name {
   color: #ffffff;
 }
-.report-page.tpl-emerald-graphite .photo-evidence-header-banner .section-title {
-  border-bottom-color: #059669;
+.report-page.tpl-indigo-sky .header-sub-bar {
+  color: #bae6fd;
 }
-.report-page.tpl-emerald-graphite .photo-point-name {
-  color: #065f46;
+.report-page.tpl-indigo-sky .header-right-meta {
+  background: rgba(30, 27, 75, 0.45);
+  border-left: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 3px;
+}
+.report-page.tpl-indigo-sky .header-right-meta .meta-lbl {
+  color: #c7d2fe;
+}
+.report-page.tpl-indigo-sky .header-right-meta .meta-val {
+  color: #ffffff;
+}
+.report-page.tpl-indigo-sky .report-doc-id-bar {
+  background: #eef2ff;
+  border: none;
+  border-bottom: 2px solid #2563eb;
+  color: #312e81;
+  margin: 0 -8mm 0 -8mm;
+  width: calc(100% + 16mm);
+  padding: 2.5px 10mm;
+  box-sizing: border-box;
+}
+.report-page.tpl-indigo-sky .doc-id-item {
+  color: #1e1b4b;
+}
+.report-page.tpl-indigo-sky .doc-id-date {
+  color: #2563eb;
+}
+#report-page-1.tpl-indigo-sky .page-body-container,
+#report-page-1.tpl-indigo-sky .cover-page-main {
+  overflow: visible;
+}
+.report-page.tpl-indigo-sky .cover-title-section {
+  width: calc(100% + 16mm);
+  margin: 0 -8mm;
+  background: linear-gradient(135deg, #312e81 0%, #2563eb 60%, #0ea5e9 100%);
+  padding: 14mm 10mm;
+  border-bottom: 3.5px solid #38bdf8;
+  box-sizing: border-box;
+}
+.report-page.tpl-indigo-sky .cover-page-main:has(.cover-illustration-box) .cover-title-section {
+  padding: 6mm 10mm;
+}
+.report-page.tpl-indigo-sky .cover-doc-title {
+  color: #ffffff;
+  letter-spacing: 0.9px;
+}
+.report-page.tpl-indigo-sky .cover-gearbox-id {
+  color: #bae6fd;
+}
+.report-page.tpl-indigo-sky .cover-meta-summary-table {
+  border-color: #312e81;
+}
+.report-page.tpl-indigo-sky .cover-meta-summary-table .c-lbl {
+  background: #eef2ff;
+  color: #312e81;
+  border-right-color: #312e81;
+}
+.report-page.tpl-indigo-sky .cover-company-box {
+  background: linear-gradient(90deg, #312e81 0%, #2563eb 100%);
+  border: none;
+  border-radius: 6px;
+  color: #ffffff;
+}
+.report-page.tpl-indigo-sky .company-legal-name {
+  color: #ffffff;
+}
+.report-page.tpl-indigo-sky .company-address-line,
+.report-page.tpl-indigo-sky .company-contact-line {
+  color: #e0e7ff;
+}
+.report-page.tpl-indigo-sky .section-title {
+  color: #312e81;
+  border-bottom: 2px solid #0ea5e9;
+  border-left: 4px solid #312e81;
+  padding-left: 5px;
+}
+.report-page.tpl-indigo-sky .report-spec-table {
+  border-color: #312e81;
+}
+.report-page.tpl-indigo-sky .report-spec-table .tbl-lbl {
+  background: #eef2ff;
+  color: #312e81;
+}
+.report-page.tpl-indigo-sky .report-matrix-table {
+  border-color: #312e81;
+}
+.report-page.tpl-indigo-sky .report-matrix-table th {
+  background: #312e81;
+  border-color: #1e1b4b;
+  border-bottom: 2px solid #0ea5e9;
+}
+.report-page.tpl-indigo-sky .work-performed-card {
+  border-color: #312e81;
+}
+.report-page.tpl-indigo-sky .work-card-header {
+  background: #eef2ff;
+  color: #312e81;
+  border-bottom-color: #312e81;
+}
+.report-page.tpl-indigo-sky .remarks-callout {
+  border-left-color: #2563eb;
+  background: #eff6ff;
+}
+.report-page.tpl-indigo-sky .photo-evidence-header-banner {
+  background: linear-gradient(90deg, #312e81 0%, #2563eb 100%);
+  border-color: #1e1b4b;
+  color: #ffffff;
+}
+.report-page.tpl-indigo-sky .photo-evidence-header-banner .section-title {
+  color: #ffffff;
+  border-left-color: #38bdf8;
+  border-bottom-color: #38bdf8;
+}
+.report-page.tpl-indigo-sky .photo-point-name {
+  color: #312e81;
 }
