@@ -376,6 +376,90 @@
   color: #cbd5e1;
 }
 
+.cover-guest-edit-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 2mm 4mm;
+  margin-top: 0.5mm;
+  background: #f0f9ff;
+  border: 1px solid #0284c7;
+  border-radius: 4px;
+  text-decoration: none;
+  color: #0f172a;
+  font-size: 7.3pt;
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cover-guest-edit-badge {
+  flex-shrink: 0;
+  background: #0284c7;
+  color: #ffffff;
+  font-weight: 800;
+  font-size: 6.7pt;
+  letter-spacing: 0.4px;
+  padding: 1.2mm 2.6mm;
+  border-radius: 3px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.cover-guest-edit-text {
+  flex: 1;
+  color: #1e293b;
+  font-weight: 600;
+}
+
+.cover-guest-edit-cta {
+  flex-shrink: 0;
+  color: #0369a1;
+  font-weight: 800;
+  font-size: 7.2pt;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.report-page.tpl-midnight-copper .cover-guest-edit-box {
+  background: #fdf6f2;
+  border-color: #c9693a;
+}
+.report-page.tpl-midnight-copper .cover-guest-edit-badge {
+  background: #0a1430;
+  color: #ffffff;
+}
+.report-page.tpl-midnight-copper .cover-guest-edit-cta {
+  color: #b45309;
+}
+
+.report-page.tpl-ocean-teal .cover-guest-edit-box {
+  background: #f0fdfa;
+  border-color: #0d7377;
+}
+.report-page.tpl-ocean-teal .cover-guest-edit-badge {
+  background: #0a5c5f;
+  color: #ffffff;
+}
+.report-page.tpl-ocean-teal .cover-guest-edit-cta {
+  color: #0a5c5f;
+}
+
+.report-page.tpl-indigo-sky .cover-guest-edit-box {
+  background: #eef2ff;
+  border-color: #2563eb;
+}
+.report-page.tpl-indigo-sky .cover-guest-edit-badge {
+  background: #312e81;
+  color: #ffffff;
+}
+.report-page.tpl-indigo-sky .cover-guest-edit-cta {
+  color: #1d4ed8;
+}
+
 /* ==========================================================================
    6. TECHNICAL SPEC TABLES & MATRICES
    ========================================================================== */

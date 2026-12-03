@@ -5,6 +5,30 @@
  */
 
 const PDFExporter = {
+  GUEST_EDITOR_URL: 'https://thendralwind-report.vercel.app/?mode=guest-edit',
+
+  // Collects real clickable link bounding boxes on a rendered A4 .report-page in millimeters
+  _extractPageLinksMm(pageEl) {
+    if (!pageEl || typeof pageEl.querySelectorAll !== 'function') return [];
+    const pageRect = pageEl.getBoundingClientRect();
+    if (!pageRect || pageRect.width <= 0 || pageRect.height <= 0) return [];
+    const links = [];
+    pageEl.querySelectorAll('a[data-pdf-link-url], a[href^="https://thendralwind-report.vercel.app"]').forEach(anchor => {
+      const url = anchor.getAttribute('data-pdf-link-url') || anchor.getAttribute('href') || '';
+      if (!/^https?:\/\//i.test(url)) return;
+      const r = anchor.getBoundingClientRect();
+      if (!r || r.width <= 0 || r.height <= 0) return;
+      links.push({
+        url,
+        xMm: Math.max(0, ((r.left - pageRect.left) / pageRect.width) * 210),
+        yMm: Math.max(0, ((r.top - pageRect.top) / pageRect.height) * 297),
+        wMm: Math.min(210, (r.width / pageRect.width) * 210),
+        hMm: Math.min(297, (r.height / pageRect.height) * 297)
+      });
+    });
+    return links;
+  },
+
   // Triggers browser print-to-pdf dialog with optimized page styling
   printToPDF() {
     // Force final state synchronization before printing
@@ -123,6 +147,11 @@ const PDFExporter = {
           jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait', compress: true }
         };
 
+        // Capture clickable link coordinates before canvas rendering while pages are laid out cleanly
+        const allPageLinks = !isGuestExport
+          ? pages.map(pageEl => this._extractPageLinksMm(pageEl))
+          : [];
+
         // STEP 1: Process Page 1 and initialize master PDF instance
         if (btn) {
           btn.innerHTML = `<span class="spinner-icon"></span> Processing Page 1 of ${pages.length}...`;
@@ -145,6 +174,11 @@ const PDFExporter = {
         // Render Page 1 image
         const imgData0 = firstCanvas.toDataURL('image/jpeg', 0.92);
         pdf.addImage(imgData0, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+        if (typeof pdf.link === 'function' && Array.isArray(allPageLinks[0])) {
+          allPageLinks[0].forEach(l => {
+            pdf.link(l.xMm, l.yMm, l.wMm, l.hMm, { url: l.url });
+          });
+        }
 
         // CRITICAL MEMORY DEALLOCATION: Immediately destroy first canvas backing store
         firstCanvas.width = 0;
@@ -165,6 +199,11 @@ const PDFExporter = {
           pdf.addPage('a4', 'portrait');
           const pageImgData = pageCanvas.toDataURL('image/jpeg', 0.92);
           pdf.addImage(pageImgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+          if (typeof pdf.link === 'function' && Array.isArray(allPageLinks[i])) {
+            allPageLinks[i].forEach(l => {
+              pdf.link(l.xMm, l.yMm, l.wMm, l.hMm, { url: l.url });
+            });
+          }
 
           // CRITICAL MEMORY DEALLOCATION: Immediately destroy page canvas backing store
           pageCanvas.width = 0;
@@ -377,7 +416,7 @@ const PDFExporter = {
 
     const startIdx = latin1.indexOf(this.SNAPSHOT_MARKER_START);
     if (startIdx === -1) {
-      throw new Error('This PDF does not contain embedded editable Thendral report data.');
+      throw new Error('This PDF does not contain embedded editable Thendral report data. Please ask the sender to generate and send a new PDF using the updated export.');
     }
     const payloadStart = startIdx + this.SNAPSHOT_MARKER_START.length;
     const endIdx = latin1.indexOf(this.SNAPSHOT_MARKER_END, payloadStart);

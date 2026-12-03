@@ -6,6 +6,8 @@
 
 class ReportTemplate {
 
+  static GUEST_EDITOR_URL = 'https://thendralwind-report.vercel.app/?mode=guest-edit';
+
   static TEMPLATES = [
     {
       id: 'classic',
@@ -571,6 +573,15 @@ class ReportTemplate {
                 <span>Web: ${companyWeb}</span>
               </div>
             </div>
+
+            ${!(data && data._isRecipientCopy) ? `
+              <!-- Clickable Recipient Copy / Guest Editor Link -->
+              <a id="cover-guest-edit-link" class="cover-guest-edit-box" href="${this.GUEST_EDITOR_URL}" target="_blank" rel="noopener noreferrer" data-pdf-link-url="${this.GUEST_EDITOR_URL}">
+                <span class="cover-guest-edit-badge">EDIT THIS REPORT</span>
+                <span class="cover-guest-edit-text">To create your individual editable copy, tap here and upload this PDF.</span>
+                <span class="cover-guest-edit-cta">Open Editor →</span>
+              </a>
+            ` : ''}
 
           </div>
         </div>
