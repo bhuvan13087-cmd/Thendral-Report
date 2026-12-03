@@ -5792,7 +5792,7 @@ class DashboardApp {
         ? 'Permission Denied Loading Users'
         : (isNetErr ? 'Network Error Loading Users' : 'Failed to Load User Accounts');
       const errDesc = isPermErr
-        ? `Your signed-in account could not read the Firestore users collection (${this._escapeHtml(err?.message || code)}). Ensure your Firestore user document has role "admin".`
+        ? this._escapeHtml(err?.message || 'Missing or insufficient permissions to read the Firestore users collection.')
         : (isNetErr
             ? 'Unable to reach Cloud Firestore due to a network error or timeout. Please verify your internet connection and retry.'
             : this._escapeHtml(err?.message || 'Unable to read canonical user records from Cloud Firestore.'));

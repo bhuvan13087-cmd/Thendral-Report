@@ -269,71 +269,69 @@ class FirebaseService {
     console.log(`[AUTH_06_FIRESTORE_USER_READ_START] Reading users/${user.uid} from Firestore...`);
 
     const now = new Date().toISOString();
-    const fallbackProfile = {
+    const cachedProfile = this.getCachedProfile(user.uid);
+    const inferredRole = initialData.role || (user.email && user.email.toLowerCase().includes('reviewer') ? 'reviewer' : 'engineer');
+    const safeFallbackProfile = cachedProfile || {
       uid: user.uid,
       email: user.email || '',
-      displayName: initialData.displayName || user.displayName || (user.email ? user.email.split('@')[0] : 'Admin'),
-      role: 'admin',
+      displayName: initialData.displayName || user.displayName || (user.email ? user.email.split('@')[0] : 'Engineer'),
+      role: inferredRole,
+      status: 'active',
       organization: 'Thendral Wind Tech LLP Dindigul',
       createdAt: now,
       lastLoginAt: now
     };
 
     if (!this.db) {
-      console.warn('[AUTH_WARN] Firestore not initialized, returning memory profile');
-      return fallbackProfile;
+      console.warn('[AUTH_WARN] Firestore not initialized, returning safe cached/memory profile');
+      return safeFallbackProfile;
     }
 
     try {
       const userRef = this.db.collection('users').doc(user.uid);
-      
-      // 4-second timeout protection on Firestore read
-      const timeoutPromise = new Promise((_, reject) => 
-        setTimeout(() => reject(new Error('Firestore read timeout after 4s')), 4000)
-      );
 
-      const snap = await Promise.race([userRef.get(), timeoutPromise]).catch(err => {
-        console.warn('[AUTH_WARN] Firestore user lookup timed out or errored:', err.message);
-        return null;
-      });
+      // Distinguish read errors/timeouts cleanly from genuinely non-existent documents
+      const snap = await this._withTimeout(userRef.get(), 8000, 'Firestore user profile read');
 
       const serverTs = (typeof firebase !== 'undefined' && firebase.firestore?.FieldValue?.serverTimestamp)
         ? firebase.firestore.FieldValue.serverTimestamp()
         : now;
 
       if (snap && snap.exists) {
-        const data = snap.data();
+        const data = snap.data() || {};
+        const normalizedRole = String(data.role || 'engineer').trim().toLowerCase();
         console.log(`[AUTH_07_FIRESTORE_USER_READ_SUCCESS] Found existing profile for users/${user.uid}:`, data);
-        console.log(`[AUTH_08_ROLE_RESOLVED] Role from Firestore: ${data.role || 'admin'}`);
-        
+        console.log(`[AUTH_08_ROLE_RESOLVED] Role from Firestore: ${normalizedRole}`);
+
         // Update lastLoginAt asynchronously without blocking
         userRef.update({ lastLoginAt: serverTs }).catch(updateErr => {
           console.warn('[AUTH_WARN] Background lastLoginAt update skipped:', updateErr.message);
         });
 
-        return { ...data, lastLoginAt: now, status: data.status || 'active' };
+        const resolved = { ...data, uid: data.uid || user.uid, role: normalizedRole, lastLoginAt: now, status: data.status || 'active' };
+        this.cacheProfile(user.uid, resolved);
+        return resolved;
       } else {
-        const assignedRole = initialData.role || (user.email && user.email.toLowerCase().includes('admin') ? 'admin' : (user.email && user.email.toLowerCase().includes('reviewer') ? 'reviewer' : 'engineer'));
+        // Missing Firestore users/{uid} document: self-create only allowed least-privilege 'engineer' role under firestore.rules
+        const selfCreateRole = initialData.role || (user.email && user.email.toLowerCase().includes('reviewer') ? 'reviewer' : 'engineer');
         const newProfile = {
           uid: user.uid,
           email: user.email || '',
-          displayName: initialData.displayName || user.displayName || (user.email ? user.email.split('@')[0] : 'Admin'),
-          role: assignedRole,
+          displayName: initialData.displayName || user.displayName || (user.email ? user.email.split('@')[0] : 'Engineer'),
+          role: selfCreateRole === 'admin' ? 'engineer' : selfCreateRole,
           status: 'active',
           organization: initialData.organization || 'Thendral Wind Tech LLP Dindigul',
           createdAt: serverTs,
           lastLoginAt: serverTs
         };
 
-        console.log(`[AUTH_07_FIRESTORE_USER_READ_SUCCESS] Creating new profile for users/${user.uid} with role: ${assignedRole}`);
-        console.log(`[AUTH_08_ROLE_RESOLVED] Role assigned: ${assignedRole}`);
-
-        // Write new profile to Firestore (with catch so it never throws on network lag)
-        userRef.set(newProfile).then(() => {
+        console.log(`[AUTH_07_FIRESTORE_USER_MISSING] No Firestore document users/${user.uid}; attempting safe profile creation with role: ${newProfile.role}`);
+        try {
+          await userRef.set(newProfile);
           console.log(`✓ Synchronized new profile in Firestore: users/${user.uid}`);
-        }).catch(setErr => {
-          console.warn('[AUTH_WARN] Could not write profile to Firestore:', setErr.message);
-        });
+        } catch (setErr) {
+          console.warn('[AUTH_WARN] Could not write new profile to Firestore:', setErr.message);
+        }
 
         return {
           ...newProfile,
@@ -343,8 +341,7 @@ class FirebaseService {
       }
     } catch (err) {
       console.warn('[AUTH_ERROR] Error fetching user profile from Firestore:', err);
-      console.log(`[AUTH_08_ROLE_RESOLVED] Using fallback authorized profile for UID: ${user.uid}`);
-      return fallbackProfile;
+      return safeFallbackProfile;
     }
   }
 
@@ -464,6 +461,31 @@ class FirebaseService {
       throw err;
     }
 
+    // Prefer verified server Admin SDK endpoint when configured, else read canonical Firestore users collection directly
+    if (this.isAdminUser() && typeof fetch === 'function' && this.auth?.currentUser) {
+      try {
+        const token = await this.auth.currentUser.getIdToken();
+        const resp = await this._withTimeout(fetch('/api/admin/users', {
+          headers: { 'Authorization': `Bearer ${token}` }
+        }), 8000, 'Admin users fetch');
+        const ctype = resp.headers?.get('content-type') || '';
+        if (resp.ok && ctype.includes('application/json')) {
+          const payload = await resp.json();
+          if (Array.isArray(payload.users)) {
+            return payload.users;
+          }
+        }
+        if (resp.status === 401 || resp.status === 403) {
+          const errBody = await resp.json().catch(() => ({}));
+          const authErr = new Error(errBody.error || 'Admin authorization denied');
+          authErr.code = 'permission-denied';
+          throw authErr;
+        }
+      } catch (apiErr) {
+        if (apiErr?.code === 'permission-denied') throw apiErr;
+      }
+    }
+
     try {
       console.log('[USER_FETCH_START] Fetching all user profiles from canonical Firestore collection users...');
       let snapshot = await this._withTimeout(
@@ -503,7 +525,27 @@ class FirebaseService {
     } catch (err) {
       const code = String(err?.code || '').toLowerCase();
       console.warn('[USER_FETCH_WARN] Error fetching users from Firestore:', code || err?.message);
-      const wrapped = new Error(err?.message || 'Unable to load users from Firestore.');
+
+      let detailMessage = err?.message || 'Unable to load users from Firestore.';
+      if (code.includes('permission-denied')) {
+        try {
+          const uid = this.auth.currentUser.uid;
+          const ownSnap = await this.db.collection('users').doc(uid).get({ source: 'server' }).catch(() => this.db.collection('users').doc(uid).get());
+          if (!ownSnap || !ownSnap.exists) {
+            detailMessage = `Missing Firestore profile document users/${uid} for signed-in account (${this.auth.currentUser.email || uid}). Create document users/${uid} with role "admin" in Firestore Console.`;
+          } else {
+            const docData = ownSnap.data() || {};
+            const actualRole = String(docData.role || '(missing)');
+            if (actualRole.trim().toLowerCase() !== 'admin') {
+              detailMessage = `Firestore document users/${uid} currently has role "${actualRole}" instead of "admin". Update role to "admin" in Firestore Console.`;
+            } else {
+              detailMessage = `Firestore document users/${uid} has role "${actualRole}", so live Firestore Security Rules on project ${FIREBASE_CONFIG.projectId} are outdated or rejecting collection listing on /users. Deploy firestore.rules to Firebase.`;
+            }
+          }
+        } catch (diagErr) {}
+      }
+
+      const wrapped = new Error(detailMessage);
       wrapped.code = code || (navigator.onLine === false || !this.isOnline ? 'unavailable' : 'firestore-error');
       throw wrapped;
     }

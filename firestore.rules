@@ -84,7 +84,7 @@ service cloud.firestore {
 
     function getUserRole() {
       return isAuthenticated() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        ? getUserData().role
+        ? getUserData().get('role', 'engineer').lower()
         : 'engineer';
     }
 

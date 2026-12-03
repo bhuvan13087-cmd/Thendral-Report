@@ -215,6 +215,27 @@ async function handleApiRequest(req, res, pathname) {
     });
   }
 
+  if (pathname === '/api/admin/users' && req.method === 'GET') {
+    const adminUser = await authenticateAdmin(req, res);
+    if (!adminUser) return;
+    try {
+      const snap = await adminDb.collection('users').get();
+      const users = [];
+      snap.forEach((doc) => {
+        const d = doc.data() || {};
+        users.push({ id: doc.id, uid: d.uid || doc.id, ...d });
+      });
+      users.sort((a, b) => {
+        const tA = (a.createdAt?.toDate ? a.createdAt.toDate() : new Date(a.createdAt || 0)).getTime();
+        const tB = (b.createdAt?.toDate ? b.createdAt.toDate() : new Date(b.createdAt || 0)).getTime();
+        return tB - tA;
+      });
+      return sendJson(res, 200, { users });
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message || 'Failed to list users' });
+    }
+  }
+
   if (pathname === '/api/admin/reports' && req.method === 'GET') {
     const adminUser = await authenticateAdmin(req, res);
     if (!adminUser) return;
