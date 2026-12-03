@@ -14,8 +14,8 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
 
   <!-- Application Stylesheets -->
-  <link rel="stylesheet" href="styles/main.css?v=3.2.8">
-  <link rel="stylesheet" href="styles/print.css?v=3.1.5">
+  <link rel="stylesheet" href="styles/main.css?v=3.2.9">
+  <link rel="stylesheet" href="styles/print.css?v=3.1.6">
 
   <!-- Early Persistent Session State Initializer -->
   <script>
@@ -148,9 +148,35 @@
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
             </button>
           </form>
+
+          <div class="tw-login-guest-link">
+            <button type="button" onclick="GuestEditor.open()">Received a report PDF? Edit a text-only copy →</button>
+          </div>
         </div>
       </section>
     </div>
+  </div>
+
+  <!-- ==========================================
+       ISOLATED GUEST TEXT-ONLY REPORT EDITOR
+       ========================================== -->
+  <div id="guest-editor-screen" class="guest-editor-screen" style="display: none;">
+    <header class="guest-editor-header">
+      <div class="guest-editor-brand">
+        <img src="assets/logo_horizontal.png" alt="Thendral Wind Tech" onerror="if(window.THENDRAL_LOGO_HORIZONTAL) this.src=window.THENDRAL_LOGO_HORIZONTAL;">
+        <div>
+          <div class="guest-editor-title">Recipient Report Copy Editor</div>
+          <div class="guest-editor-subtitle">Text-Only Independent Editing • Original Report, Photos &amp; Layout Locked</div>
+        </div>
+      </div>
+      <div class="guest-editor-header-actions">
+        <button type="button" class="btn btn-outline btn-sm" onclick="GuestEditor.close()">← Back to Sign In</button>
+      </div>
+    </header>
+    <main class="guest-editor-main">
+      <div id="guest-status-banner" class="guest-status-banner" style="display:none;"></div>
+      <div id="guest-editor-workspace-body"></div>
+    </main>
   </div>
 
   <!-- Full Service Report Workspace Layout (Guarded until authenticated) -->
@@ -375,7 +401,7 @@
               <span class="sidebar-account-role" id="sidebar-user-role">Administrator</span>
             </span>
           </button>
-          <button type="button" class="sidebar-logout-btn btn-header-logout" id="btn-sidebar-logout" onclick="app.handleSignOut()" title="Sign Out" aria-label="Sign Out">
+          <button type="button" class="sidebar-logout-btn btn-header-logout" id="btn-sidebar-logout" onclick="app.requestSignOut()" title="Sign Out" aria-label="Sign Out">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
               <polyline points="16 17 21 12 16 7"></polyline>
@@ -2417,7 +2443,7 @@
           </div>
           <div style="border-top: 1px solid var(--border-color); padding-top: 14px; display: flex; justify-content: space-between; align-items: center;">
             <span style="font-size: 0.8rem; color: var(--text-muted);">Organization: <strong>Thendral Wind Services</strong></span>
-            <button type="button" class="btn btn-outline btn-sm btn-text-danger" onclick="app.handleSignOut()">
+            <button type="button" class="btn btn-outline btn-sm btn-text-danger" onclick="app.requestSignOut()">
               🚪 Sign Out
             </button>
           </div>
@@ -2523,9 +2549,10 @@
               Document <strong class="font-mono" id="del-modal-doc-no-2">—</strong> will be removed from Cloud Firestore and local storage. This report will no longer appear in your active report history.
             </p>
           </div>
+          <div id="del-modal-error" style="display: none; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; padding: 8px 12px; border-radius: 6px; font-size: 0.8rem;"></div>
         </div>
         <div class="app-modal-footer">
-          <button type="button" class="btn btn-outline" onclick="app.closeDeleteModal()">Cancel</button>
+          <button type="button" class="btn btn-outline" id="btn-del-cancel-2" onclick="app.closeDeleteModal()">Cancel</button>
           <button type="button" class="btn btn-danger" id="btn-del-final-confirm" onclick="app.executeConfirmedDelete()" style="background: #be123c; color: #ffffff; border-color: #9f1239; font-weight: 700;">
             🗑️ Confirm Permanent Delete
           </button>
@@ -2736,6 +2763,61 @@
     </div>
   </div>
 
+  <!-- 14. USER DELETE CONFIRMATION MODAL -->
+  <div id="user-delete-confirm-modal" class="app-modal">
+    <div class="app-modal-dialog" style="max-width: 460px; width: 92%;">
+      <div class="app-modal-header" style="background: #fff1f2; border-color: #fecdd3; color: #9f1239;">
+        <div class="app-modal-title" style="color: #9f1239; display: flex; align-items: center; gap: 8px;">
+          <span>🗑️</span> Confirm User Deletion
+        </div>
+        <button type="button" class="btn-delete-item" onclick="app.closeUserDeleteModal()">✕</button>
+      </div>
+      <div class="app-modal-body" style="padding: 20px;">
+        <p style="font-size: 0.88rem; color: var(--text-dark); margin-bottom: 14px; font-weight: 600;">
+          Are you sure you want to remove this user profile from Cloud Firestore?
+        </p>
+        <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 12px 14px; margin-bottom: 12px; font-size: 0.82rem; display: grid; gap: 6px;">
+          <div><span style="color: var(--text-muted);">Name:</span> <strong id="del-user-modal-name">—</strong></div>
+          <div><span style="color: var(--text-muted);">Email:</span> <strong class="font-mono" id="del-user-modal-email">—</strong></div>
+          <div><span style="color: var(--text-muted);">Role:</span> <strong id="del-user-modal-role">—</strong></div>
+        </div>
+        <div id="del-user-modal-error" style="display: none; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; padding: 8px 12px; border-radius: 6px; font-size: 0.8rem; margin-top: 8px;"></div>
+      </div>
+      <div class="app-modal-footer">
+        <button type="button" class="btn btn-outline" id="btn-user-del-cancel" onclick="app.closeUserDeleteModal()">Cancel</button>
+        <button type="button" class="btn btn-danger" id="btn-user-del-confirm" onclick="app.executeConfirmedDeleteUser()" style="background: #be123c; color: #ffffff; border-color: #9f1239; font-weight: 700;">
+          🗑️ Confirm Delete
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 15. LOGOUT CONFIRMATION MODAL -->
+  <div id="logout-confirm-modal" class="app-modal">
+    <div class="app-modal-dialog" style="max-width: 420px; width: 90%;">
+      <div class="app-modal-header">
+        <div class="app-modal-title" style="display: flex; align-items: center; gap: 8px;">
+          <span>🚪</span> Confirm Logout
+        </div>
+        <button type="button" class="btn-delete-item" onclick="app.closeLogoutConfirmModal()">✕</button>
+      </div>
+      <div class="app-modal-body" style="padding: 20px;">
+        <p style="font-size: 0.94rem; color: var(--text-dark); font-weight: 600; margin: 0 0 8px;">
+          Are you sure you want to logout?
+        </p>
+        <p style="font-size: 0.8rem; color: var(--text-muted); margin: 0;">
+          Your saved reports, Firestore records, and locally stored photos will remain intact.
+        </p>
+      </div>
+      <div class="app-modal-footer">
+        <button type="button" class="btn btn-outline" id="btn-logout-cancel" onclick="app.closeLogoutConfirmModal()">Cancel</button>
+        <button type="button" class="btn btn-danger" id="btn-logout-confirm" onclick="app.executeConfirmedSignOut()" style="background: #be123c; color: #ffffff; border-color: #9f1239; font-weight: 700;">
+          Logout
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- SHARED TEAM USER ASSIGNMENT DATALISTS -->
   <datalist id="team-engineers-datalist"></datalist>
   <datalist id="team-reviewers-datalist"></datalist>
@@ -2755,9 +2837,10 @@
   <script src="js/photo-manager.js?v=3.2.4"></script>
   <script src="js/sample-data.js?v=3.1.2"></script>
   <script src="js/logo-data.js?v=3.1.1"></script>
-  <script src="js/report-template.js?v=3.2.1"></script>
-  <script src="js/pdf-exporter.js?v=3.2.2"></script>
+  <script src="js/report-template.js?v=3.2.2"></script>
+  <script src="js/pdf-exporter.js?v=3.2.3"></script>
   <script src="js/app.js?v=3.3.4"></script>
+  <script src="js/guest-editor.js?v=1.0.0"></script>
 
 </body>
 </html>

@@ -450,17 +450,43 @@ class FirebaseService {
   }
 
   async getAllUsersFromCloud() {
-    if (!this.db) return [];
+    if (this.auth && !this.isAuthResolved) {
+      await this.waitForAuth();
+    }
+    if (!this.db) {
+      const err = new Error('Cloud Firestore is not initialized.');
+      err.code = 'firestore-unavailable';
+      throw err;
+    }
+    if (!this.currentUser || !this.auth?.currentUser) {
+      const err = new Error('Authentication session is not ready. Please sign in and retry.');
+      err.code = 'auth-not-ready';
+      throw err;
+    }
 
     try {
-      console.log('[USER_FETCH_START] Fetching all user profiles from Firestore collection users...');
-      const snapshot = await this.db.collection('users').get();
+      console.log('[USER_FETCH_START] Fetching all user profiles from canonical Firestore collection users...');
+      let snapshot = await this._withTimeout(
+        this.db.collection('users').get(),
+        10000,
+        'Firestore users fetch'
+      );
+
+      // Avoid stale empty offline persistence cache hiding newly created/existing cloud users when online
+      if (this.isOnline && snapshot && snapshot.metadata?.fromCache && snapshot.empty) {
+        snapshot = await this._withTimeout(
+          this.db.collection('users').get({ source: 'server' }),
+          10000,
+          'Firestore server users fetch'
+        );
+      }
+
       const users = [];
       snapshot.forEach(doc => {
-        const data = doc.data();
+        const data = doc.data() || {};
         users.push({
           id: doc.id,
-          uid: doc.id,
+          uid: data.uid || doc.id,
           ...data
         });
       });
@@ -475,8 +501,11 @@ class FirebaseService {
       console.log(`[USER_FETCH_SUCCESS] Fetched ${users.length} users from Firestore.`);
       return users;
     } catch (err) {
-      console.warn('[USER_FETCH_WARN] Error fetching users from Firestore:', err.message);
-      return [];
+      const code = String(err?.code || '').toLowerCase();
+      console.warn('[USER_FETCH_WARN] Error fetching users from Firestore:', code || err?.message);
+      const wrapped = new Error(err?.message || 'Unable to load users from Firestore.');
+      wrapped.code = code || (navigator.onLine === false || !this.isOnline ? 'unavailable' : 'firestore-error');
+      throw wrapped;
     }
   }
 
@@ -814,11 +843,22 @@ class FirebaseService {
   }
 
   async getAllReportsFromCloud() {
-    if (!this.db || !this.currentUser || !this.auth?.currentUser) return [];
+    if (this.auth && !this.isAuthResolved) {
+      await this.waitForAuth();
+    }
+    if (!this.db || !this.currentUser || !this.auth?.currentUser) {
+      const err = new Error('Authentication session is not ready for report query.');
+      err.code = 'auth-not-ready';
+      throw err;
+    }
 
     try {
       const uid = this.currentUser.uid;
-      if (this.auth.currentUser.uid !== uid) return [];
+      if (this.auth.currentUser.uid !== uid) {
+        const err = new Error('Authenticated UID mismatch.');
+        err.code = 'auth-not-ready';
+        throw err;
+      }
       const reportsRef = this.db.collection('reports');
       const merged = new Map();
       const collect = (snap) => {
@@ -850,7 +890,10 @@ class FirebaseService {
           } catch (apiErr) {}
         }
         try {
-          const adminSnap = await reportsRef.get();
+          let adminSnap = await this._withTimeout(reportsRef.get(), 10000, 'Admin reports query');
+          if (this.isOnline && adminSnap && adminSnap.metadata?.fromCache && adminSnap.empty) {
+            adminSnap = await this._withTimeout(reportsRef.get({ source: 'server' }), 10000, 'Admin server reports query');
+          }
           collect(adminSnap);
           const list = Array.from(merged.values());
           list.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
@@ -864,7 +907,7 @@ class FirebaseService {
       // 1. All reports owned by current user (private drafts + released)
       // 2. All released shared team reports
       const [ownSnap, releasedSnap] = await Promise.all([
-        reportsRef.where('createdByUid', '==', uid).get(),
+        this._withTimeout(reportsRef.where('createdByUid', '==', uid).get(), 10000, 'User reports query'),
         reportsRef.where('status', '==', 'Released').get().catch(() => null)
       ]);
 
@@ -876,7 +919,9 @@ class FirebaseService {
       return list;
     } catch (err) {
       console.warn('Error fetching cloud reports:', err);
-      return [];
+      const wrapped = new Error(err?.message || 'Unable to fetch reports from Cloud Firestore.');
+      wrapped.code = String(err?.code || '').toLowerCase() || (navigator.onLine === false || !this.isOnline ? 'unavailable' : 'firestore-error');
+      throw wrapped;
     }
   }
 
@@ -1000,28 +1045,7 @@ class FirebaseService {
       const docRef = this.db.collection('reports').doc(reportId);
       const snap = await docRef.get();
       if (snap.exists) {
-        const d = snap.data();
-        if (d.isDeleted === true) return null;
-        return {
-          id: d.reportId || snap.id,
-          reportId: d.reportId || snap.id,
-          documentNumber: d.documentNumber || d.metadata?.reportDocNo || 'TWT-10826',
-          reportName: d.reportName || d.metadata?.reportName || d.reportData?.meta?.reportName || '',
-          edition: d.edition || d.metadata?.edition || 'A',
-          status: d.status || 'Draft',
-          turbineNumber: d.turbine?.turbineNumber || '',
-          turbineType: d.turbine?.turbineType || '',
-          gearboxSerialNumber: d.metadata?.customerSerialNo || '',
-          customerName: d.customer?.customerName || '',
-          siteName: d.customer?.siteName || '',
-          reportDate: d.metadata?.reportDate || '',
-          createdAt: d.createdAt,
-          updatedAt: d.updatedAt,
-          expiresAt: d.expiresAt,
-          createdByUid: d.createdByUid,
-          createdByName: d.createdByName,
-          reportData: d.reportData || d
-        };
+        return this._mapCloudReportDoc(snap);
       }
       return null;
     } catch (err) {

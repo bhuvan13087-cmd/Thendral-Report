@@ -218,6 +218,14 @@ class DashboardApp {
     this.previewSaveTimeout = null;
     this.activePreviewReplacePhotoId = null;
 
+    // Dirty state, History Edit missing-binary fallback flag, View mode, and confirmation guards
+    this._hasUnsavedEditorChanges = false;
+    this._isHistoryEditSession = false;
+    this._viewingHistoryReportData = null;
+    this._isDeletingReport = false;
+    this._isDeletingUser = false;
+    this.pendingDeleteUser = null;
+
     this.init();
   }
 
@@ -415,6 +423,14 @@ class DashboardApp {
         this.switchSection(targetSection);
 
         console.log('[AUTH_10_LOGIN_COMPLETE] Workspace successfully initialized on section:', targetSection);
+      } else {
+        // Background Firestore profile update arrived (e.g. role resolved to admin) — refresh role-gated views
+        if (this.currentSection === 'step-users' && role === 'admin') {
+          this.renderUsersSection();
+        } else if (this.currentSection === 'step-history') {
+          this.renderHistorySection();
+        }
+        this.updateReportsCountBadge();
       }
     } else {
       clearTimeout(this.saveTimeout);
@@ -891,6 +907,8 @@ class DashboardApp {
 
     ThendralReportStore.sanitizeReportData(this.currentData);
     PhotoManager.populateSamplePhotos(this.currentData);
+    this._isHistoryEditSession = false;
+    this._hasUnsavedEditorChanges = false;
     this._editGeneration++;
     clearTimeout(this.saveTimeout);
     this.setSaveStatus(isRestoredFromCloud ? 'saved' : (preferLocalUnsaved ? 'unsaved' : 'not_saved'));
@@ -972,6 +990,8 @@ class DashboardApp {
     await this.hydrateReportPhotosFromDB(this.currentData, activeReportId, activeUid);
     // 6. Ensure non-empty photos are saved in PhotoDB with UID & reportId attribution
     await this._persistReportPhotosToLocalDB(this.currentData, activeReportId, activeUid);
+    this._isHistoryEditSession = false;
+    this._hasUnsavedEditorChanges = false;
     this._editGeneration++;
     clearTimeout(this.saveTimeout);
     this.setSaveStatus('not_saved');
@@ -1276,6 +1296,7 @@ class DashboardApp {
         return;
       }
 
+      this._hasUnsavedEditorChanges = false;
       this.setSaveStatus(saveGen === this._editGeneration ? 'saved' : 'unsaved');
       this.renderPreview();
       if (this.currentSection === 'step-history') {
@@ -1299,17 +1320,18 @@ class DashboardApp {
     if (this._signingOut) return;
     let count = 0;
     const uid = this.currentUser?.uid || window.firebaseService?.currentUser?.uid;
+    const isAdmin = window.firebaseService?.isAdminUser?.() || (this.userProfile?.role || '').toLowerCase() === 'admin';
     if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline && this.isAuthenticated) {
       try {
         const cloudReports = await window.firebaseService.getAllReportsFromCloud();
         count = cloudReports.length;
       } catch (e) {
         const local = await ReportDB.getAllReports();
-        count = local.filter(r => !uid || r.createdByUid === uid || r.status === 'Released').length;
+        count = local.filter(r => isAdmin || !uid || r.createdByUid === uid || r.status === 'Released').length;
       }
     } else {
       const local = await ReportDB.getAllReports();
-      count = local.filter(r => !uid || r.createdByUid === uid || r.status === 'Released').length;
+      count = local.filter(r => isAdmin || !uid || r.createdByUid === uid || r.status === 'Released').length;
     }
 
     const countEl = document.getElementById('header-reports-count');
@@ -1819,19 +1841,44 @@ class DashboardApp {
     const container = document.getElementById('history-cards-container');
     if (!container) return;
 
+    const totalCountEl = document.getElementById('history-stat-total');
+    const releasedCountEl = document.getElementById('history-stat-released');
+    const inProgCountEl = document.getElementById('history-stat-inprog');
+    if (totalCountEl) totalCountEl.innerText = '—';
+    if (releasedCountEl) releasedCountEl.innerText = '—';
+    if (inProgCountEl) inProgCountEl.innerText = '—';
+
+    container.innerHTML = `
+      <div class="history-empty-state" style="padding: 36px 20px;">
+        <div class="empty-state-title">Loading Saved Reports...</div>
+        <div class="empty-state-desc">Fetching authorized service reports from Cloud Firestore.</div>
+      </div>
+    `;
+
     let reports = [];
     let isCloudActive = false;
 
     const uid = this.currentUser?.uid || window.firebaseService?.currentUser?.uid;
     const isAdmin = window.firebaseService?.isAdminUser?.() || (this.userProfile?.role || '').toLowerCase() === 'admin';
-    // 2. Fetch from Cloud Firestore if authenticated & online (Single Source of Truth)
+    // Fetch from canonical Cloud Firestore reports collection when authenticated & online
     if (window.firebaseService && window.firebaseService.currentUser && window.firebaseService.isOnline) {
       try {
         const cloudReports = await window.firebaseService.getAllReportsFromCloud();
         reports = Array.isArray(cloudReports) ? cloudReports : [];
         isCloudActive = true;
       } catch (err) {
-        console.warn('Cloud reports query error, fallback to local storage:', err);
+        console.warn('Cloud reports query error:', err);
+        const code = String(err?.code || '').toLowerCase();
+        if (code.includes('permission-denied') || code === 'auth-not-ready') {
+          container.innerHTML = `
+            <div class="history-empty-state">
+              <div class="empty-state-title" style="color:#dc2626;">Unable to Load Cloud Reports</div>
+              <div class="empty-state-desc">${this._escapeHtml(err.message || 'Permission denied or session not ready. Please check permissions or retry.')}</div>
+              <button type="button" class="btn btn-outline" onclick="app.renderHistorySection()">Retry</button>
+            </div>
+          `;
+          return;
+        }
         const allLocal = await ReportDB.getAllReports();
         reports = allLocal.filter(r => isAdmin || !uid || r.createdByUid === uid || r.status === 'Released');
       }
@@ -1840,7 +1887,7 @@ class DashboardApp {
       reports = allLocal.filter(r => isAdmin || !uid || r.createdByUid === uid || r.status === 'Released');
     }
 
-    // Update history sidebar badge
+    // Update history badges and metrics strictly from the same fetched dataset
     const badge = document.getElementById('badge-step-history');
     if (badge) {
       badge.innerText = `${reports.length} Saved`;
@@ -1858,7 +1905,6 @@ class DashboardApp {
     const activeSort = this.historySort || 'latest'; // 'latest', 'date', 'turbine'
 
     let filtered = reports.filter(r => {
-      // Search query filter
       if (query) {
         const repName = (r.reportName || r.metadata?.reportName || r.reportData?.meta?.reportName || '').toLowerCase();
         const doc = (r.documentNumber || r.docNo || '').toLowerCase();
@@ -1872,13 +1918,11 @@ class DashboardApp {
         if (!match) return false;
       }
 
-      // Status filter
       if (activeFilter === 'released') return r.status === 'Released';
       if (activeFilter === 'in_progress') return r.status !== 'Released';
       return true;
     });
 
-    // Sorting
     if (activeSort === 'date') {
       filtered.sort((a, b) => (b.reportDate || '').localeCompare(a.reportDate || ''));
     } else if (activeSort === 'turbine') {
@@ -1886,11 +1930,6 @@ class DashboardApp {
     } else {
       filtered.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
     }
-
-    // Update metrics counts
-    const totalCountEl = document.getElementById('history-stat-total');
-    const releasedCountEl = document.getElementById('history-stat-released');
-    const inProgCountEl = document.getElementById('history-stat-inprog');
 
     if (totalCountEl) totalCountEl.innerText = reports.length;
     if (releasedCountEl) releasedCountEl.innerText = reports.filter(r => r.status === 'Released').length;
@@ -1922,19 +1961,27 @@ class DashboardApp {
       const displayRepName = (r.reportName || r.metadata?.reportName || r.reportData?.meta?.reportName || '').trim();
       const ownerUid = r.createdByUid || r.auditMetadata?.createdByUid || '';
       const canDelete = isAdmin || !uid || !ownerUid || ownerUid === uid;
+      const docNum = this._escapeHtml(r.documentNumber || r.docNo || 'TWT-10826');
+      const creatorLabel = this._escapeHtml(r.createdByName || r.auditMetadata?.createdByName || r.createdByUid || 'Engineer');
+      const modifiedDate = new Date(r.updatedAt || r.createdAt || Date.now());
+      const modifiedText = isNaN(modifiedDate.getTime()) ? '—' : modifiedDate.toLocaleString();
 
       return `
         <div class="history-report-card ${isReleased ? 'is-released-card' : 'is-draft-card'} ${isActive ? 'is-active-card' : ''}">
           <div class="history-card-header">
-            <div class="history-card-title-group">
-              ${displayRepName ? `<span class="history-report-name">${this._escapeHtml(displayRepName)}</span>` : ''}
-              <span class="history-doc-badge">${r.documentNumber || r.docNo || 'TWT-10826'}</span>
-              <span class="history-edition-badge">Edition ${r.edition || 'A'}</span>
-              <span class="report-lifecycle-badge ${isReleased ? 'badge-released' : 'badge-in-progress'}">
-                ${r.status || 'In Progress'}
-              </span>
-              ${isCloudActive ? '<span class="history-storage-pill history-storage-cloud">☁ Cloud</span>' : '<span class="history-storage-pill history-storage-local">Local</span>'}
-              ${isActive ? '<span class="history-active-pill">● ACTIVE IN EDITOR</span>' : ''}
+            <div class="history-card-title-row">
+              <div class="history-card-title-group">
+                ${displayRepName ? `<span class="history-report-name">${this._escapeHtml(displayRepName)}</span>` : ''}
+                <span class="history-doc-badge">${docNum}</span>
+              </div>
+              <div class="history-card-meta-badges">
+                <span class="history-edition-badge">Edition ${this._escapeHtml(r.edition || 'A')}</span>
+                <span class="report-lifecycle-badge ${isReleased ? 'badge-released' : 'badge-in-progress'}">
+                  ${this._escapeHtml(r.status || 'Draft')}
+                </span>
+                ${isCloudActive ? '<span class="history-storage-pill history-storage-cloud">☁ Cloud</span>' : '<span class="history-storage-pill history-storage-local">Local</span>'}
+                ${isActive ? '<span class="history-active-pill">● Active in Editor</span>' : ''}
+              </div>
             </div>
             <div class="history-expiry-badge" title="Permanent Firestore Record (explicit delete only)">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
@@ -1946,31 +1993,31 @@ class DashboardApp {
             <div class="history-data-grid">
               <div class="history-data-item">
                 <span class="history-data-label">Turbine Asset</span>
-                <span class="history-data-val font-bold">${r.turbineNumber || r.turbineId || 'N/A'} ${r.turbineType ? `(${r.turbineType})` : ''}</span>
+                <span class="history-data-val font-bold">${this._escapeHtml(r.turbineNumber || r.turbineId || 'N/A')}${r.turbineType ? ` (${this._escapeHtml(r.turbineType)})` : ''}</span>
               </div>
               <div class="history-data-item">
                 <span class="history-data-label">Customer / Client</span>
-                <span class="history-data-val">${r.customerName || r.customer || 'Vestas Wind Technology'}</span>
+                <span class="history-data-val">${this._escapeHtml(r.customerName || r.customer || 'N/A')}</span>
               </div>
               <div class="history-data-item">
                 <span class="history-data-label">Site / Location</span>
-                <span class="history-data-val">${r.siteName || 'Bhuj Wind Farm'}</span>
+                <span class="history-data-val">${this._escapeHtml(r.siteName || 'N/A')}</span>
               </div>
               <div class="history-data-item">
                 <span class="history-data-label">Service Date</span>
-                <span class="history-data-val font-mono">${r.reportDate || 'N/A'}</span>
+                <span class="history-data-val font-mono">${this._escapeHtml(r.reportDate || 'N/A')}</span>
               </div>
               <div class="history-data-item">
                 <span class="history-data-label">Gearbox / Serial</span>
-                <span class="history-data-val font-mono">${r.gearboxSerialNumber || r.padNumber || 'N/A'}</span>
+                <span class="history-data-val font-mono">${this._escapeHtml(r.gearboxSerialNumber || r.padNumber || 'N/A')}</span>
               </div>
               <div class="history-data-item">
                 <span class="history-data-label">Created By</span>
-                <span class="history-data-val">${this._escapeHtml(r.createdByName || r.auditMetadata?.createdByName || r.createdByUid || 'Engineer')}</span>
+                <span class="history-data-val">${creatorLabel}</span>
               </div>
               <div class="history-data-item">
                 <span class="history-data-label">Last Modified</span>
-                <span class="history-data-val text-muted">${new Date(r.updatedAt || r.createdAt || Date.now()).toLocaleString()}</span>
+                <span class="history-data-val text-muted">${this._escapeHtml(modifiedText)}</span>
               </div>
             </div>
           </div>
@@ -1978,7 +2025,7 @@ class DashboardApp {
           <div class="history-card-footer">
             <div class="history-actions-left">
               ${isActive ? `
-                <button type="button" class="btn btn-primary btn-sm" onclick="app.switchSection('step-report-details')">
+                <button type="button" class="btn btn-primary btn-sm" onclick="app.switchSection('step-report-asset')">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
                   <span>Return to Editor</span>
                 </button>
@@ -1988,9 +2035,13 @@ class DashboardApp {
                   <span>Edit</span>
                 </button>
               `}
+              <button type="button" class="btn btn-outline btn-sm" onclick="app.viewHistoryReport('${r.id}')" title="View saved report in preview modal">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                <span>View</span>
+              </button>
               <button type="button" class="btn btn-outline btn-sm" onclick="app.downloadHistoryPDF('${r.id}')" title="Download Official PDF for this report">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-                <span>Generate PDF</span>
+                <span>PDF</span>
               </button>
               <button type="button" class="btn btn-outline btn-sm" onclick="app.duplicateHistoryReport('${r.id}')" title="Duplicate as new service report">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -2041,6 +2092,41 @@ class DashboardApp {
     return await ReportDB.getReportById(reportId);
   }
 
+  async viewHistoryReport(reportId) {
+    const record = await this.getReportRecordAnywhere(reportId);
+    if (!record) {
+      this.showToast('Report not found in storage.');
+      return;
+    }
+
+    const rawData = JSON.parse(JSON.stringify(record.reportData || record.data || record));
+    ThendralReportStore.sanitizeReportData(rawData);
+    if (!rawData.photos) rawData.photos = JSON.parse(JSON.stringify(record.photos || []));
+    PhotoManager.populateSamplePhotos(rawData);
+
+    const ownerUid = record.createdByUid || record.auditMetadata?.createdByUid || rawData.createdByUid || this.currentUser?.uid || '';
+    await this.hydrateReportPhotosFromDB(rawData, reportId, ownerUid);
+
+    this._viewingHistoryReportData = rawData;
+    this.modalCurrentPage = 1;
+    this.isEditPreviewMode = false;
+
+    const editBtn = document.getElementById('btn-toggle-edit-preview');
+    if (editBtn) editBtn.style.display = 'none';
+
+    const modal = document.getElementById('report-modal');
+    if (modal) modal.classList.add('active');
+
+    const container = document.getElementById('report-preview-container');
+    if (container) {
+      const tplId = this.activeReportTemplate || this.getSavedReportTemplate();
+      container.innerHTML = ReportTemplate.renderFullReport(rawData, tplId);
+      container.classList.remove('edit-preview-active');
+      this.applyZoom();
+      this.updateModalPageSelector();
+    }
+  }
+
   async openHistoryReport(reportId) {
     const record = await this.getReportRecordAnywhere(reportId);
     if (!record) {
@@ -2048,26 +2134,23 @@ class DashboardApp {
       return;
     }
 
-    // Unsaved changes check
-    if (this.currentData && this.currentReportId && this.currentReportId !== reportId) {
-      const activeRecord = await this.getReportRecordAnywhere(this.currentReportId);
-      const isDirty = !activeRecord || JSON.stringify(activeRecord.reportData || activeRecord.data) !== JSON.stringify(this.currentData);
-      if (isDirty) {
-        this.pendingOpenReportId = reportId;
-        const modal = document.getElementById('unsaved-changes-modal');
-        if (modal) {
-          modal.classList.add('active');
-          return;
-        }
+    // Only prompt unsaved changes if the active workspace has actual unsaved user modifications
+    if (this._hasUnsavedEditorChanges && this.currentData && this.currentReportId && this.currentReportId !== reportId) {
+      this.pendingOpenReportId = reportId;
+      const modal = document.getElementById('unsaved-changes-modal');
+      if (modal) {
+        modal.classList.add('active');
+        return;
       }
     }
 
-    await this.loadReportRecordIntoWorkspace(record);
+    await this.loadReportRecordIntoWorkspace(record, { isHistoryEdit: true });
   }
 
   async confirmSaveAndOpenHistory() {
     if (this.currentData) {
       await this.syncActiveReportToDB();
+      this._hasUnsavedEditorChanges = false;
     }
     const modal = document.getElementById('unsaved-changes-modal');
     if (modal) modal.classList.remove('active');
@@ -2075,18 +2158,20 @@ class DashboardApp {
     if (this.pendingOpenReportId) {
       const record = await this.getReportRecordAnywhere(this.pendingOpenReportId);
       this.pendingOpenReportId = null;
-      if (record) await this.loadReportRecordIntoWorkspace(record);
+      if (record) await this.loadReportRecordIntoWorkspace(record, { isHistoryEdit: true });
     }
   }
 
   async confirmDiscardAndOpenHistory() {
     const modal = document.getElementById('unsaved-changes-modal');
     if (modal) modal.classList.remove('active');
+    this._hasUnsavedEditorChanges = false;
+    this._isHistoryEditSession = false;
 
     if (this.pendingOpenReportId) {
       const record = await this.getReportRecordAnywhere(this.pendingOpenReportId);
       this.pendingOpenReportId = null;
-      if (record) await this.loadReportRecordIntoWorkspace(record);
+      if (record) await this.loadReportRecordIntoWorkspace(record, { isHistoryEdit: true });
     }
   }
 
@@ -2096,13 +2181,14 @@ class DashboardApp {
     this.pendingOpenReportId = null;
   }
 
-  async loadReportRecordIntoWorkspace(record) {
+  async loadReportRecordIntoWorkspace(record, options = {}) {
+    const isHistoryEdit = !!(options && options.isHistoryEdit);
     const reportData = record.reportData || record.data || record;
     this.currentData = JSON.parse(JSON.stringify(reportData));
     ThendralReportStore.sanitizeReportData(this.currentData);
     this.currentReportId = record.id || record.reportId;
 
-    // Preserve original creator ownership so Admin viewing/inspecting another user's draft never reassigns it
+    // Preserve original creator ownership so Admin viewing/editing another user's draft never reassigns it
     const originalCreatorUid = record.createdByUid || record.auditMetadata?.createdByUid || this.currentData.createdByUid || '';
     const originalCreatorName = record.createdByName || record.auditMetadata?.createdByName || this.currentData.createdByName || '';
     if (originalCreatorUid) this.currentData.createdByUid = originalCreatorUid;
@@ -2121,10 +2207,13 @@ class DashboardApp {
     }
 
     if (!this.currentData.photos) {
-      this.currentData.photos = record.photos || [];
+      this.currentData.photos = JSON.parse(JSON.stringify(record.photos || []));
     }
 
-    // Restore photo mapping and ensure all photos have unique IDs
+    this._isHistoryEditSession = isHistoryEdit;
+    this._hasUnsavedEditorChanges = false;
+
+    // Restore photo mapping and ensure all photos have unique IDs (preserve all existing references & binaries)
     PhotoManager.populateSamplePhotos(this.currentData);
 
     // Merge any locally cached photo data from PhotoDB (strictly scoped by UID + reportId/photoId)
@@ -2144,7 +2233,7 @@ class DashboardApp {
 
     const docLabel = this.currentData.meta ? this.currentData.meta.reportDocNo : 'Report';
     if (missingLocalPhotos > 0) {
-      this.showToast(`ℹ️ Opened ${docLabel}. ${missingLocalPhotos} temporary photo(s) stored in the original browser/device are not available here.`);
+      this.showToast(`ℹ️ Opened ${docLabel}. ${missingLocalPhotos} historical image(s) without local binaries show category placeholders.`);
     } else {
       this.showToast(`✓ Opened Report: ${docLabel}`);
     }
@@ -2237,6 +2326,11 @@ class DashboardApp {
 
     const s1 = document.getElementById('del-modal-step-1');
     const s2 = document.getElementById('del-modal-step-2');
+    const errBox = document.getElementById('del-modal-error');
+    if (errBox) {
+      errBox.style.display = 'none';
+      errBox.innerText = '';
+    }
     if (s1) s1.style.display = 'block';
     if (s2) s2.style.display = 'none';
 
@@ -2252,21 +2346,35 @@ class DashboardApp {
   }
 
   closeDeleteModal() {
+    if (this._isDeletingReport) return;
     const modal = document.getElementById('delete-confirm-modal');
     if (modal) modal.classList.remove('active');
+    const errBox = document.getElementById('del-modal-error');
+    if (errBox) {
+      errBox.style.display = 'none';
+      errBox.innerText = '';
+    }
     this.pendingDeleteReportId = null;
   }
 
   async executeConfirmedDelete() {
     const reportId = this.pendingDeleteReportId;
-    if (!reportId) return;
+    if (!reportId || this._isDeletingReport) return;
 
+    this._isDeletingReport = true;
     const btn = document.getElementById('btn-del-final-confirm');
+    const cancelBtn = document.getElementById('btn-del-cancel-2');
+    const errBox = document.getElementById('del-modal-error');
+    if (errBox) {
+      errBox.style.display = 'none';
+      errBox.innerText = '';
+    }
     const origTxt = btn ? btn.innerHTML : '';
     if (btn) {
       btn.disabled = true;
-      btn.innerHTML = `<span class="spinner-icon"></span> Deleting from Cloud...`;
+      btn.innerHTML = `<span class="spinner-icon"></span> Deleting...`;
     }
+    if (cancelBtn) cancelBtn.disabled = true;
 
     try {
       // 1. Real Cloud Firestore Permanent Deletion (Must succeed before UI removes)
@@ -2306,18 +2414,26 @@ class DashboardApp {
         }
       }
 
+      this._isDeletingReport = false;
       this.closeDeleteModal();
       await this.renderHistorySection();
       this.updateReportsCountBadge();
       this.showToast('🗑️ Report permanently deleted from Cloud & Local Storage.');
     } catch (err) {
       console.error('Delete error:', err);
-      this.showToast(`⚠️ Delete failed: ${err.message || 'Firestore database error'}. Report was not removed.`);
+      const errMsg = err?.message || 'Firestore database error';
+      if (errBox) {
+        errBox.innerText = `Delete failed: ${errMsg}. Original report has been preserved.`;
+        errBox.style.display = 'block';
+      }
+      this.showToast(`⚠️ Delete failed: ${errMsg}. Report was not removed.`);
     } finally {
+      this._isDeletingReport = false;
       if (btn) {
         btn.disabled = false;
         btn.innerHTML = origTxt;
       }
+      if (cancelBtn) cancelBtn.disabled = false;
     }
   }
 
@@ -2473,7 +2589,46 @@ class DashboardApp {
     }
   }
 
+  requestSignOut() {
+    if (this._signingOut) return;
+    const modal = document.getElementById('logout-confirm-modal');
+    if (modal) {
+      modal.classList.add('active');
+    } else {
+      this.handleSignOut();
+    }
+  }
+
+  closeLogoutConfirmModal() {
+    if (this._signingOut) return;
+    const modal = document.getElementById('logout-confirm-modal');
+    if (modal) modal.classList.remove('active');
+  }
+
+  async executeConfirmedSignOut() {
+    if (this._signingOut) return;
+    const confirmBtn = document.getElementById('btn-logout-confirm');
+    const cancelBtn = document.getElementById('btn-logout-cancel');
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.innerText = 'Logging out...';
+    }
+    if (cancelBtn) cancelBtn.disabled = true;
+    try {
+      await this.handleSignOut();
+    } finally {
+      const modal = document.getElementById('logout-confirm-modal');
+      if (modal) modal.classList.remove('active');
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.innerText = 'Logout';
+      }
+      if (cancelBtn) cancelBtn.disabled = false;
+    }
+  }
+
   async handleSignOut() {
+    if (this._signingOut) return;
     this._signingOut = true;
     const logoutBtns = document.querySelectorAll('#btn-sidebar-logout, .btn-sidebar-logout, .btn-header-logout, #btn-header-logout');
     logoutBtns.forEach(b => {
@@ -2489,16 +2644,17 @@ class DashboardApp {
       sessionStorage.removeItem('thendral_active_section');
       localStorage.removeItem('thendral_has_session');
       localStorage.removeItem('thendral_cached_role');
-      localStorage.removeItem('thendral_active_report_id');
-      localStorage.removeItem('thendral_report_draft');
       document.documentElement.classList.remove('session-active', 'is-admin', 'is-engineer', 'is-reviewer');
       document.body.classList.remove('session-active', 'is-admin', 'is-engineer', 'is-reviewer');
 
-      // Clear in-memory active report, timers, and photo state
+      // Clear in-memory active report & timers only (preserve Firestore records, saved drafts, and PhotoDB)
       clearTimeout(this.saveTimeout);
       this._activeAuthUid = null;
       this._loadedDraftUid = null;
       this._activeDraftLoadPromise = null;
+      this._hasUnsavedEditorChanges = false;
+      this._isHistoryEditSession = false;
+      this._viewingHistoryReportData = null;
       this.isAuthenticated = false;
       this.currentData = null;
       this.currentReportId = null;
@@ -2528,6 +2684,7 @@ class DashboardApp {
       this.showToast(`⚠️ Sign out notice: ${err.message || 'Session terminated'}`);
       this.onAuthStateChanged(null, null);
     } finally {
+      this._signingOut = false;
       try {
         history.replaceState(null, '', window.location.pathname);
         window.scrollTo(0, 0);
@@ -2599,7 +2756,7 @@ class DashboardApp {
     setTimeout(async () => {
       const filename = `${(data.meta && data.meta.reportDocNo) || 'TWT-10826'}_${(data.meta && data.meta.edition) || 'A'}.pdf`;
       try {
-        await PDFExporter.downloadPDF('temp-pdf-export-container', filename);
+        await PDFExporter.downloadPDF('temp-pdf-export-container', filename, { sourceData: data });
       } finally {
         if (tempContainer && tempContainer.parentNode) {
           tempContainer.innerHTML = '';
@@ -2726,7 +2883,9 @@ class DashboardApp {
       const decClass = assessment ? `dec-${assessment.toLowerCase().replace(/\s+/g, '-')}` : '';
       const severity = b.severity || '';
       const sevClass = severity ? `sev-${severity.toLowerCase()}` : '';
-      const photos = PhotoManager.getPhotosByItemId(this.currentData.photos, b.id);
+      const photos = (this.currentData.photos || []).filter(p => p && (p.inspectionItemId === b.id || p.slotId === b.id || p.id === b.id));
+      const availablePhotos = photos.filter(p => this._isValidPhotoBinaryUrl(p.url));
+      const missingPhotos = this._isHistoryEditSession ? photos.filter(p => !this._isValidPhotoBinaryUrl(p.url)) : [];
       const currentObs = b.observation || '';
       const isCustomObs = currentObs && !optionsList.includes(currentObs);
 
@@ -2780,9 +2939,9 @@ class DashboardApp {
             </select>
           </td>
           <td>
-            ${photos.length > 0 ? `
+            ${(availablePhotos.length > 0 || missingPhotos.length > 0) ? `
               <div class="table-photos-cell-wrap">
-                ${photos.map((p, pIdx) => `
+                ${availablePhotos.map((p, pIdx) => `
                   <div class="table-photo-card" title="${(p.caption || p.label || 'Bearing Photo ' + (pIdx + 1)).replace(/"/g, '&quot;')}">
                     <img src="${p.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${p.url}')" alt="Photo ${pIdx + 1}">
                     <div class="table-photo-card-actions">
@@ -2791,6 +2950,7 @@ class DashboardApp {
                     </div>
                   </div>
                 `).join('')}
+                ${missingPhotos.map(m => this.renderMissingPhotoPlaceholderTile(m, 'bearing-condition', b.id, b.location || 'Bearing Inspection', b.observation || b.location || 'Bearing Inspection')).join('')}
                 <button type="button" class="btn-table-photo-add-more" onclick="app.openRowPhotoModal('bearing-condition', '${b.id}', '${(b.location || '').replace(/'/g, "\\'")}', '${(b.observation || '').replace(/'/g, "\\'")}', true)" title="Add another photo to this bearing">
                   +📷
                 </button>
@@ -2902,7 +3062,9 @@ class DashboardApp {
       const decClass = assessment ? `dec-${assessment.toLowerCase().replace(/\s+/g, '-')}` : '';
       const severity = g.severity || '';
       const sevClass = severity ? `sev-${severity.toLowerCase()}` : '';
-      const photos = PhotoManager.getPhotosByItemId(this.currentData.photos, g.id);
+      const photos = (this.currentData.photos || []).filter(p => p && (p.inspectionItemId === g.id || p.slotId === g.id || p.id === g.id));
+      const availablePhotos = photos.filter(p => this._isValidPhotoBinaryUrl(p.url));
+      const missingPhotos = this._isHistoryEditSession ? photos.filter(p => !this._isValidPhotoBinaryUrl(p.url)) : [];
       const currentObs = g.observation || '';
       const isCustomObs = currentObs && !optionsList.includes(currentObs);
 
@@ -2956,9 +3118,9 @@ class DashboardApp {
             </select>
           </td>
           <td>
-            ${photos.length > 0 ? `
+            ${(availablePhotos.length > 0 || missingPhotos.length > 0) ? `
               <div class="table-photos-cell-wrap">
-                ${photos.map((p, pIdx) => `
+                ${availablePhotos.map((p, pIdx) => `
                   <div class="table-photo-card" title="${(p.caption || p.label || 'Gear Photo ' + (pIdx + 1)).replace(/"/g, '&quot;')}">
                     <img src="${p.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${p.url}')" alt="Photo ${pIdx + 1}">
                     <div class="table-photo-card-actions">
@@ -2967,6 +3129,7 @@ class DashboardApp {
                     </div>
                   </div>
                 `).join('')}
+                ${missingPhotos.map(m => this.renderMissingPhotoPlaceholderTile(m, 'gear-condition', g.id, g.location || 'Gear Inspection', g.observation || g.location || 'Gear Inspection')).join('')}
                 <button type="button" class="btn-table-photo-add-more" onclick="app.openRowPhotoModal('gear-condition', '${g.id}', '${(g.location || '').replace(/'/g, "\\'")}', '${(g.observation || '').replace(/'/g, "\\'")}', true)" title="Add another photo to this gear">
                   +📷
                 </button>
@@ -3046,11 +3209,19 @@ class DashboardApp {
               </select>
             </td>
             <td>
-              ${photo && photo.url ? `
-                <img src="${photo.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${photo.url}')">
-              ` : `
+              ${photo && this._isValidPhotoBinaryUrl(photo.url) ? `
+                <div class="table-photos-cell-wrap">
+                  <div class="table-photo-card">
+                    <img src="${photo.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${photo.url}')">
+                    <div class="table-photo-card-actions">
+                      <button type="button" class="btn-micro" onclick="app.openEditPhotoModal('${photo.photoId}', '${b.id}', '${(b.location || '').replace(/'/g, "\\'")}', '${(photo.caption || '').replace(/'/g, "\\'")}')" title="Edit / Replace">✏️</button>
+                      <button type="button" class="btn-micro btn-micro-danger" onclick="app.deletePhotoById('${photo.photoId}')" title="Remove Photo">✕</button>
+                    </div>
+                  </div>
+                </div>
+              ` : (this._isHistoryEditSession && photo ? this.renderMissingPhotoPlaceholderTile(photo, 'shafts-bores', b.id, b.location || 'Housing Bore', b.observation || b.location || 'Housing Bore') : `
                 <button type="button" class="btn-table-photo-add" onclick="app.openRowPhotoModal('shafts-bores', '${b.id}', '${b.location}')">+ Photo</button>
-              `}
+              `)}
             </td>
           </tr>
         `;
@@ -3077,11 +3248,19 @@ class DashboardApp {
               </select>
             </td>
             <td>
-              ${photo && photo.url ? `
-                <img src="${photo.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${photo.url}')">
-              ` : `
+              ${photo && this._isValidPhotoBinaryUrl(photo.url) ? `
+                <div class="table-photos-cell-wrap">
+                  <div class="table-photo-card">
+                    <img src="${photo.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${photo.url}')">
+                    <div class="table-photo-card-actions">
+                      <button type="button" class="btn-micro" onclick="app.openEditPhotoModal('${photo.photoId}', '${s.id}', '${(s.location || '').replace(/'/g, "\\'")}', '${(photo.caption || '').replace(/'/g, "\\'")}')" title="Edit / Replace">✏️</button>
+                      <button type="button" class="btn-micro btn-micro-danger" onclick="app.deletePhotoById('${photo.photoId}')" title="Remove Photo">✕</button>
+                    </div>
+                  </div>
+                </div>
+              ` : (this._isHistoryEditSession && photo ? this.renderMissingPhotoPlaceholderTile(photo, 'shafts-bores', s.id, s.location || 'Shaft / Journal', s.observation || s.location || 'Shaft / Journal') : `
                 <button type="button" class="btn-table-photo-add" onclick="app.openRowPhotoModal('shafts-bores', '${s.id}', '${s.location}')">+ Photo</button>
-              `}
+              `)}
             </td>
           </tr>
         `;
@@ -3166,7 +3345,9 @@ class DashboardApp {
       const decClass = decision ? `dec-${decision.toLowerCase().replace(/[\s()]+/g, '-')}` : '';
       const severity = item.severity || '';
       const sevClass = severity ? `sev-${severity.toLowerCase()}` : '';
-      const photos = PhotoManager.getPhotosByItemId(this.currentData.photos, item.id);
+      const photos = (this.currentData.photos || []).filter(p => p && (p.inspectionItemId === item.id || p.slotId === item.id || p.id === item.id));
+      const availablePhotos = photos.filter(p => this._isValidPhotoBinaryUrl(p.url));
+      const missingPhotos = this._isHistoryEditSession ? photos.filter(p => !this._isValidPhotoBinaryUrl(p.url)) : [];
       const isCustomDamage = item.damage && !damageOptions.includes(item.damage);
 
       return `
@@ -3211,9 +3392,9 @@ class DashboardApp {
             <input type="text" class="form-control" value="${(item.remark || '').replace(/"/g, '&quot;')}" oninput="app.updateCustomInspectionField('${item.id}', 'remark', this.value)" onchange="app.updateCustomInspectionField('${item.id}', 'remark', this.value)" placeholder="Engineering observations...">
           </td>
           <td>
-            ${photos.length > 0 ? `
+            ${(availablePhotos.length > 0 || missingPhotos.length > 0) ? `
               <div class="table-photos-cell-wrap">
-                ${photos.map((p, pIdx) => `
+                ${availablePhotos.map((p, pIdx) => `
                   <div class="table-photo-card" title="${(p.caption || p.label || 'Inspection Photo ' + (pIdx + 1)).replace(/"/g, '&quot;')}">
                     <img src="${p.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${p.url}')" alt="Photo ${pIdx + 1}">
                     <div class="table-photo-card-actions">
@@ -3222,6 +3403,7 @@ class DashboardApp {
                     </div>
                   </div>
                 `).join('')}
+                ${missingPhotos.map(m => this.renderMissingPhotoPlaceholderTile(m, 'custom-inspections', item.id, (item.conditionOf || 'Subsystem') + (item.location ? ' — ' + item.location : ''), item.remark || item.damage || 'Inspection Photo')).join('')}
                 <button type="button" class="btn-table-photo-add-more" onclick="app.openRowPhotoModal('custom-inspections', '${item.id}', '${(item.conditionOf + ' - ' + item.location).replace(/'/g, "\\'")}', '${(item.remark || item.damage || '').replace(/'/g, "\\'")}', true)" title="Add another photo">
                   +📷
                 </button>
@@ -3319,148 +3501,147 @@ class DashboardApp {
     }
   }
 
-  renderSectionPhotos() {
-    // Section 1: Report Information - Gearbox photo (Cover Page only)
-    const nameplateContainer = document.getElementById('gearbox-nameplate-photos-container');
-    if (nameplateContainer) {
-      const coverPhotos = (this.currentData.photos || []).filter(p => p && p.url && (
-        p.slotId === 'slot_gearbox_cover' || 
-        p.sectionId === 'report-info' || 
-        (p.slotId === 'slot_gearbox_nameplate' && p.sectionId !== 'turbine-info' && p.sectionId !== 'turbine-specs')
-      ));
-      if (coverPhotos.length > 0) {
-        nameplateContainer.innerHTML = coverPhotos.map((p, idx) => `
-          <div class="table-photo-card" title="${(p.caption || 'Gearbox Photo ' + (idx + 1)).replace(/"/g, '&quot;')}">
-            <img src="${p.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${p.url}')" alt="Gearbox Photo ${idx + 1}">
-            <div class="table-photo-card-actions">
-              <button type="button" class="btn-micro" onclick="app.openEditPhotoModal('${p.photoId}', '${p.slotId || 'slot_gearbox_cover'}', 'Gearbox', '${(p.caption || 'Gearbox').replace(/'/g, "\\'")}')" title="Edit / Replace">✏️</button>
-              <button type="button" class="btn-micro btn-micro-danger" onclick="app.deletePhotoById('${p.photoId}')" title="Remove Photo">✕</button>
-            </div>
-          </div>
-        `).join('') + `
-          <button type="button" class="btn-table-photo-add-more" onclick="app.openRowPhotoModal('report-info', 'slot_gearbox_cover', 'Gearbox', 'Gearbox', true)" title="Add another gearbox photo">
-            +📷
-          </button>
-        `;
-      } else {
-        nameplateContainer.innerHTML = '';
-      }
+  _isValidPhotoBinaryUrl(url) {
+    if (typeof url !== 'string') return false;
+    const t = url.trim();
+    if (!t || t === 'undefined' || t === 'null') return false;
+    return /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\r\n]+$/i.test(t) || /^https?:\/\//i.test(t);
+  }
+
+  getHistoryPlaceholderMeta(photoOrSection = '', itemId = '', category = '', label = '') {
+    if (photoOrSection && typeof photoOrSection === 'object' && typeof PhotoManager !== 'undefined' && typeof PhotoManager.getPhotoCategoryGroup === 'function') {
+      const grp = PhotoManager.getPhotoCategoryGroup(photoOrSection);
+      if (grp && grp.sortOrder === 3) return { themeClass: 'ph-theme-lubrication', categoryLabel: 'Oil / Lubrication', icon: '🛢️' };
+      if (grp && grp.sortOrder === 4) return { themeClass: 'ph-theme-bearings', categoryLabel: 'Bearings', icon: '⚙️' };
+      if (grp && grp.sortOrder === 5) return { themeClass: 'ph-theme-gears', categoryLabel: 'Gears', icon: '🔩' };
+      if (grp && (grp.sortOrder === 1 || grp.sortOrder === 2)) return { themeClass: 'ph-theme-turbine', categoryLabel: 'Turbine', icon: '🪪' };
+      if (grp && grp.sortOrder === 6) return { themeClass: 'ph-theme-shafts', categoryLabel: 'Shafts', icon: '🔧' };
+      return { themeClass: 'ph-theme-custom', categoryLabel: 'Custom', icon: '📷' };
     }
 
-    // Section 2: Customer & Turbine - Gearbox Nameplate photo (Final Evidence section only)
-    const gearboxTurbineContainer = document.getElementById('gearbox-turbine-photos-container');
-    if (gearboxTurbineContainer) {
-      const turbineGearboxPhotos = (this.currentData.photos || []).filter(p => p && p.url && (
-        p.slotId === 'slot_gearbox_turbine' || 
-        p.slotId === 'slot_gearbox_evidence' || 
-        (p.slotId === 'slot_gearbox_nameplate' && (p.sectionId === 'turbine-info' || p.sectionId === 'turbine-specs'))
-      ));
-      if (turbineGearboxPhotos.length > 0) {
-        gearboxTurbineContainer.innerHTML = turbineGearboxPhotos.map((p, idx) => `
-          <div class="table-photo-card" title="${(p.caption || 'Gearbox Nameplate Photo ' + (idx + 1)).replace(/"/g, '&quot;')}">
-            <img src="${p.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${p.url}')" alt="Gearbox Nameplate Photo ${idx + 1}">
-            <div class="table-photo-card-actions">
-              <button type="button" class="btn-micro" onclick="app.openEditPhotoModal('${p.photoId}', '${p.slotId || 'slot_gearbox_turbine'}', 'Gearbox Nameplate', '${(p.caption || 'Gearbox Nameplate').replace(/'/g, "\\'")}')" title="Edit / Replace">✏️</button>
-              <button type="button" class="btn-micro btn-micro-danger" onclick="app.deletePhotoById('${p.photoId}')" title="Remove Photo">✕</button>
-            </div>
-          </div>
-        `).join('') + `
-          <button type="button" class="btn-table-photo-add-more" onclick="app.openRowPhotoModal('turbine-info', 'slot_gearbox_turbine', 'Gearbox Nameplate', 'Gearbox Nameplate', true)" title="Add another gearbox nameplate photo">
-            +📷
-          </button>
-        `;
-      } else {
-        gearboxTurbineContainer.innerHTML = '';
-      }
+    const sec = String(photoOrSection || '').toLowerCase();
+    const id = String(itemId || '').toLowerCase();
+    const cat = String(category || '').toLowerCase();
+    const lbl = String(label || '').toLowerCase();
+
+    if (sec === 'lubrication' || id.includes('oil') || id.includes('breather') || id.includes('magnet') || id.includes('filter') || cat.includes('lubricat') || lbl.includes('oil')) {
+      return { themeClass: 'ph-theme-lubrication', categoryLabel: 'Oil / Lubrication', icon: '🛢️' };
     }
+    if (sec === 'bearing-condition' || cat.includes('bearing') || id.startsWith('b_') || lbl.includes('bearing')) {
+      return { themeClass: 'ph-theme-bearings', categoryLabel: 'Bearings', icon: '⚙️' };
+    }
+    if (sec === 'gear-condition' || cat.includes('gear') || id.startsWith('g_') || (lbl.includes('gear') && !lbl.includes('gearbox'))) {
+      return { themeClass: 'ph-theme-gears', categoryLabel: 'Gears', icon: '🔩' };
+    }
+    if (sec === 'report-info' || sec === 'turbine-info' || sec === 'turbine-specs' || id.includes('gearbox_cover') || id.includes('gearbox_turbine') || id.includes('nameplate') || id.includes('turbine_tag') || id.includes('pad_number') || cat.includes('identif')) {
+      return { themeClass: 'ph-theme-turbine', categoryLabel: 'Turbine', icon: '🪪' };
+    }
+    if (sec === 'shafts-bores' || id.startsWith('bore_') || id.startsWith('shaft_') || cat.includes('shaft') || cat.includes('bore')) {
+      return { themeClass: 'ph-theme-shafts', categoryLabel: 'Shafts', icon: '🔧' };
+    }
+    return { themeClass: 'ph-theme-custom', categoryLabel: 'Custom', icon: '📷' };
+  }
+
+  renderMissingPhotoPlaceholderTile(photo, fallbackSectionId = '', fallbackItemId = '', fallbackLabel = '', fallbackCaption = '') {
+    const meta = this.getHistoryPlaceholderMeta(photo, fallbackItemId, photo?.category, fallbackLabel);
+    const pId = photo?.photoId || photo?.id || fallbackItemId || '';
+    const itemId = photo?.slotId || photo?.inspectionItemId || fallbackItemId || pId;
+    const displayLabel = (typeof PhotoManager !== 'undefined' && typeof PhotoManager.getPhotoDisplayName === 'function')
+      ? PhotoManager.getPhotoDisplayName(photo, this.currentData?.customSlots || [])
+      : (fallbackLabel || meta.categoryLabel);
+    const resolvedLabel = (displayLabel && displayLabel !== 'Inspection Point') ? displayLabel : (fallbackLabel || meta.categoryLabel);
+    const safePidJs = String(pId).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const safeItemJs = String(itemId).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const safeLabelJs = String(resolvedLabel).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const safeCapJs = String(photo?.caption || fallbackCaption || resolvedLabel).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    return `
+      <div class="table-photo-placeholder ${meta.themeClass}" data-placeholder-slot="${this._escapeAttr(itemId)}" title="${this._escapeAttr(meta.categoryLabel + ': original image binary unavailable')}">
+        <span style="font-size: 1rem; line-height: 1;">${meta.icon}</span>
+        <div class="table-photo-placeholder-meta">
+          <span class="table-photo-placeholder-cat">${meta.categoryLabel}</span>
+          <span class="table-photo-placeholder-lbl">${this._escapeHtml(resolvedLabel)}</span>
+        </div>
+        <button type="button" class="table-photo-placeholder-btn" onclick="app.openEditPhotoModal('${safePidJs}', '${safeItemJs}', '${safeLabelJs}', '${safeCapJs}')">+ Add Photo</button>
+      </div>
+    `;
+  }
+
+  renderSectionPhotos() {
+    const renderSectionSlot = (container, entries, sectionId, slotId, title, defaultCaption) => {
+      if (!container) return;
+      const available = entries.filter(p => this._isValidPhotoBinaryUrl(p.url));
+      const missing = this._isHistoryEditSession ? entries.filter(p => !this._isValidPhotoBinaryUrl(p.url)) : [];
+      if (available.length === 0 && missing.length === 0) {
+        container.innerHTML = '';
+        return;
+      }
+      container.innerHTML = available.map((p, idx) => `
+        <div class="table-photo-card" title="${(p.caption || title + ' ' + (idx + 1)).replace(/"/g, '&quot;')}">
+          <img src="${p.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${p.url}')" alt="${this._escapeAttr(title)} ${idx + 1}">
+          <div class="table-photo-card-actions">
+            <button type="button" class="btn-micro" onclick="app.openEditPhotoModal('${p.photoId}', '${p.slotId || slotId}', '${title.replace(/'/g, "\\'")}', '${(p.caption || defaultCaption).replace(/'/g, "\\'")}')" title="Edit / Replace">✏️</button>
+            <button type="button" class="btn-micro btn-micro-danger" onclick="app.deletePhotoById('${p.photoId}')" title="Remove Photo">✕</button>
+          </div>
+        </div>
+      `).join('') + missing.map(m => this.renderMissingPhotoPlaceholderTile(m, sectionId, slotId, title, defaultCaption)).join('') + `
+        <button type="button" class="btn-table-photo-add-more" onclick="app.openRowPhotoModal('${sectionId}', '${slotId}', '${title.replace(/'/g, "\\'")}', '${defaultCaption.replace(/'/g, "\\'")}', true)" title="Add another ${this._escapeAttr(title)} photo">
+          +📷
+        </button>
+      `;
+    };
+
+    const allPhotos = this.currentData.photos || [];
+
+    // Section 1: Report Information - Gearbox photo (Cover Page only)
+    renderSectionSlot(
+      document.getElementById('gearbox-nameplate-photos-container'),
+      allPhotos.filter(p => p && (
+        p.slotId === 'slot_gearbox_cover' ||
+        p.sectionId === 'report-info' ||
+        (p.slotId === 'slot_gearbox_nameplate' && p.sectionId !== 'turbine-info' && p.sectionId !== 'turbine-specs')
+      )),
+      'report-info', 'slot_gearbox_cover', 'Gearbox', 'Gearbox'
+    );
+
+    // Section 2: Customer & Turbine - Gearbox Nameplate photo
+    renderSectionSlot(
+      document.getElementById('gearbox-turbine-photos-container'),
+      allPhotos.filter(p => p && (
+        p.slotId === 'slot_gearbox_turbine' ||
+        p.slotId === 'slot_gearbox_evidence' ||
+        (p.slotId === 'slot_gearbox_nameplate' && (p.sectionId === 'turbine-info' || p.sectionId === 'turbine-specs'))
+      )),
+      'turbine-info', 'slot_gearbox_turbine', 'Gearbox Nameplate', 'Gearbox Nameplate'
+    );
 
     // Section 2: Turbine Number & WTG Pad Number photos
     [
-      {
-        containerId: 'turbine-number-photos-container',
-        slotId: 'slot_turbine_tag',
-        title: 'Turbine Number',
-        defaultCaption: 'Turbine Nacelle Identification Tag'
-      },
-      {
-        containerId: 'pad-number-photos-container',
-        slotId: 'slot_pad_number',
-        title: 'WTG Pad Number',
-        defaultCaption: 'WTG Tower Foundation Pad Marker'
-      }
+      { containerId: 'turbine-number-photos-container', slotId: 'slot_turbine_tag', title: 'Turbine Number', defaultCaption: 'Turbine Nacelle Identification Tag' },
+      { containerId: 'pad-number-photos-container', slotId: 'slot_pad_number', title: 'WTG Pad Number', defaultCaption: 'WTG Tower Foundation Pad Marker' }
     ].forEach(({ containerId, slotId, title, defaultCaption }) => {
-      const container = document.getElementById(containerId);
-      if (!container) return;
-      const slotPhotos = PhotoManager.getPhotosByItemId(this.currentData.photos, slotId);
-      if (slotPhotos.length > 0) {
-        container.innerHTML = slotPhotos.map((p, idx) => `
-          <div class="table-photo-card" title="${(p.caption || title + ' Photo ' + (idx + 1)).replace(/"/g, '&quot;')}">
-            <img src="${p.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${p.url}')" alt="${title} Photo ${idx + 1}">
-            <div class="table-photo-card-actions">
-              <button type="button" class="btn-micro" onclick="app.openEditPhotoModal('${p.photoId}', '${slotId}', '${title}', '${(p.caption || defaultCaption).replace(/'/g, "\\'")}')" title="Edit / Replace">✏️</button>
-              <button type="button" class="btn-micro btn-micro-danger" onclick="app.deletePhotoById('${p.photoId}')" title="Remove Photo">✕</button>
-            </div>
-          </div>
-        `).join('') + `
-          <button type="button" class="btn-table-photo-add-more" onclick="app.openRowPhotoModal('turbine-info', '${slotId}', '${title}', '${defaultCaption}', true)" title="Add another ${title} photo">
-            +📷
-          </button>
-        `;
-      } else {
-        container.innerHTML = '';
-      }
+      renderSectionSlot(
+        document.getElementById(containerId),
+        allPhotos.filter(p => p && (p.inspectionItemId === slotId || p.slotId === slotId || p.id === slotId)),
+        'turbine-info', slotId, title, defaultCaption
+      );
     });
 
-    // Section 2: Customer Complaint multi-photos
-    const complaintContainer = document.getElementById('complaint-photos-container');
-    if (complaintContainer) {
-      const complaintPhotos = PhotoManager.getPhotosByItemId(this.currentData.photos, 'slot_customer_complaint');
-      if (complaintPhotos.length > 0) {
-        complaintContainer.innerHTML = complaintPhotos.map((p, idx) => `
-          <div class="table-photo-card" title="${(p.caption || 'Complaint Proof ' + (idx + 1)).replace(/"/g, '&quot;')}">
-            <img src="${p.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${p.url}')" alt="Complaint Photo ${idx + 1}">
-            <div class="table-photo-card-actions">
-              <button type="button" class="btn-micro" onclick="app.openEditPhotoModal('${p.photoId}', 'slot_customer_complaint', 'Customer Complaint / SCADA Proof', '${(p.caption || '').replace(/'/g, "\\'")}')" title="Edit / Replace">✏️</button>
-              <button type="button" class="btn-micro btn-micro-danger" onclick="app.deletePhotoById('${p.photoId}')" title="Remove Photo">✕</button>
-            </div>
-          </div>
-        `).join('') + `
-          <button type="button" class="btn-table-photo-add-more" onclick="app.openRowPhotoModal('turbine-info', 'slot_customer_complaint', 'Customer Complaint / SCADA Proof', 'Customer complaint evidence / SCADA alarm log proof', true)" title="Add another complaint/alarm photo">
-            +📷
-          </button>
-        `;
-      } else {
-        complaintContainer.innerHTML = '';
-      }
-    }
+    // Section 2: Customer Complaint & Work Performed multi-photos
+    renderSectionSlot(
+      document.getElementById('complaint-photos-container'),
+      allPhotos.filter(p => p && (p.inspectionItemId === 'slot_customer_complaint' || p.slotId === 'slot_customer_complaint' || p.id === 'slot_customer_complaint')),
+      'turbine-info', 'slot_customer_complaint', 'Customer Complaint / SCADA Proof', 'Customer complaint evidence / SCADA alarm log proof'
+    );
+    renderSectionSlot(
+      document.getElementById('work-performed-photos-container'),
+      allPhotos.filter(p => p && (p.inspectionItemId === 'slot_work_performed' || p.slotId === 'slot_work_performed' || p.id === 'slot_work_performed')),
+      'turbine-info', 'slot_work_performed', 'Work Performed / Service Proof', 'Work execution proof / On-site service photo'
+    );
 
-    // Section 2: Work Performed multi-photos
-    const workContainer = document.getElementById('work-performed-photos-container');
-    if (workContainer) {
-      const workPhotos = PhotoManager.getPhotosByItemId(this.currentData.photos, 'slot_work_performed');
-      if (workPhotos.length > 0) {
-        workContainer.innerHTML = workPhotos.map((p, idx) => `
-          <div class="table-photo-card" title="${(p.caption || 'Work Performed Proof ' + (idx + 1)).replace(/"/g, '&quot;')}">
-            <img src="${p.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${p.url}')" alt="Work Photo ${idx + 1}">
-            <div class="table-photo-card-actions">
-              <button type="button" class="btn-micro" onclick="app.openEditPhotoModal('${p.photoId}', 'slot_work_performed', 'Work Performed / Service Proof', '${(p.caption || '').replace(/'/g, "\\'")}')" title="Edit / Replace">✏️</button>
-              <button type="button" class="btn-micro btn-micro-danger" onclick="app.deletePhotoById('${p.photoId}')" title="Remove Photo">✕</button>
-            </div>
-          </div>
-        `).join('') + `
-          <button type="button" class="btn-table-photo-add-more" onclick="app.openRowPhotoModal('turbine-info', 'slot_work_performed', 'Work Performed / Service Proof', 'Work execution proof / On-site service photo', true)" title="Add another work photo">
-            +📷
-          </button>
-        `;
-      } else {
-        workContainer.innerHTML = '';
-      }
-    }
-
-    // Section 2: Turbine photos
+    // Section 2: Turbine strip
     const turbStrip = document.getElementById('section-photos-turbine');
     if (turbStrip) {
-      const photos = (this.currentData.photos || []).filter(p => p && (
+      const photos = allPhotos.filter(p => p && this._isValidPhotoBinaryUrl(p.url) && (
         ((p.sectionId === 'turbine-info' || p.sectionId === 'turbine-specs' || (p.category && p.category.toLowerCase().includes('turbine'))) &&
         p.slotId !== 'slot_gearbox_cover' && p.sectionId !== 'report-info') ||
         p.slotId === 'slot_gearbox_turbine'
@@ -3473,10 +3654,10 @@ class DashboardApp {
       `).join('');
     }
 
-    // Section 3: Lubrication photos
+    // Section 3: Lubrication strip
     const lubStrip = document.getElementById('section-photos-lubrication');
     if (lubStrip) {
-      const photos = (this.currentData.photos || []).filter(p => p && (p.sectionId === 'lubrication' || (p.category && p.category.toLowerCase().includes('lubricat')) || p.slotId === 'slot_oil_level' || p.slotId === 'slot_breather' || p.slotId === 'slot_magnet_debris'));
+      const photos = allPhotos.filter(p => p && this._isValidPhotoBinaryUrl(p.url) && (p.sectionId === 'lubrication' || (p.category && p.category.toLowerCase().includes('lubricat')) || p.slotId === 'slot_oil_level' || p.slotId === 'slot_breather' || p.slotId === 'slot_magnet_debris'));
       lubStrip.innerHTML = photos.map(p => `
         <div class="section-photo-thumb-card">
           <img src="${p.url}" alt="${p.label || 'Lubrication photo'}" onclick="app.openPreviewModalSingle('${p.url}')">
@@ -3485,92 +3666,19 @@ class DashboardApp {
       `).join('');
     }
 
-    // Oil Level at Sight Glass & Breather multi-photos
+    // Section 3: Oil Level, Breather, Magnetic Stick, Filter Housing
     [
-      {
-        containerId: 'oil-level-photos-container',
-        slotId: 'slot_oil_level',
-        title: 'Oil Level at Sight Glass',
-        defaultCaption: 'Oil level verification at sight glass',
-        altPrefix: 'Oil Photo',
-        titlePrefix: 'Oil Level Proof'
-      },
-      {
-        containerId: 'breather-photos-container',
-        slotId: 'slot_breather',
-        title: 'Breather',
-        defaultCaption: 'Gearbox Breather Inspection',
-        altPrefix: 'Breather Photo',
-        titlePrefix: 'Breather Proof'
-      }
-    ].forEach(({ containerId, slotId, title, defaultCaption, altPrefix, titlePrefix }) => {
-      const container = document.getElementById(containerId);
-      if (!container) return;
-      const slotPhotos = PhotoManager.getPhotosByItemId(this.currentData.photos, slotId);
-      if (slotPhotos.length > 0) {
-        container.innerHTML = slotPhotos.map((p, idx) => `
-          <div class="table-photo-card" title="${(p.caption || titlePrefix + ' ' + (idx + 1)).replace(/"/g, '&quot;')}">
-            <img src="${p.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${p.url}')" alt="${altPrefix} ${idx + 1}">
-            <div class="table-photo-card-actions">
-              <button type="button" class="btn-micro" onclick="app.openEditPhotoModal('${p.photoId}', '${slotId}', '${title}', '${(p.caption || '').replace(/'/g, "\\'")}')" title="Edit / Replace">✏️</button>
-              <button type="button" class="btn-micro btn-micro-danger" onclick="app.deletePhotoById('${p.photoId}')" title="Remove Photo">✕</button>
-            </div>
-          </div>
-        `).join('') + `
-          <button type="button" class="btn-table-photo-add-more" onclick="app.openRowPhotoModal('lubrication', '${slotId}', '${title}', '${defaultCaption}', true)" title="Add another photo proof for ${title.toLowerCase()}">
-            +📷
-          </button>
-        `;
-      } else {
-        container.innerHTML = '';
-      }
+      { containerId: 'oil-level-photos-container', slotId: 'slot_oil_level', title: 'Oil Level at Sight Glass', defaultCaption: 'Oil level verification at sight glass' },
+      { containerId: 'breather-photos-container', slotId: 'slot_breather', title: 'Breather', defaultCaption: 'Gearbox Breather Inspection' },
+      { containerId: 'magnet-debris-photos-container', slotId: 'slot_magnet_debris', title: 'Magnetic Stick Debris', defaultCaption: 'Debris inspection on magnetic stick / drain plug' },
+      { containerId: 'filter-debris-photos-container', slotId: 'slot_filter_debris', title: 'Inline Filter Debris', defaultCaption: 'Inline filter element particle inspection' }
+    ].forEach(({ containerId, slotId, title, defaultCaption }) => {
+      renderSectionSlot(
+        document.getElementById(containerId),
+        allPhotos.filter(p => p && (p.inspectionItemId === slotId || p.slotId === slotId || p.id === slotId)),
+        'lubrication', slotId, title, defaultCaption
+      );
     });
-
-    // Magnetic Stick / Drain Plug multi-photos
-    const magnetContainer = document.getElementById('magnet-debris-photos-container');
-    if (magnetContainer) {
-      const magnetPhotos = PhotoManager.getPhotosByItemId(this.currentData.photos, 'slot_magnet_debris');
-      if (magnetPhotos.length > 0) {
-        magnetContainer.innerHTML = magnetPhotos.map((p, idx) => `
-          <div class="table-photo-card" title="${(p.caption || 'Magnet Debris Proof ' + (idx + 1)).replace(/"/g, '&quot;')}">
-            <img src="${p.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${p.url}')" alt="Magnet Photo ${idx + 1}">
-            <div class="table-photo-card-actions">
-              <button type="button" class="btn-micro" onclick="app.openEditPhotoModal('${p.photoId}', 'slot_magnet_debris', 'Magnetic Stick Debris', '${(p.caption || '').replace(/'/g, "\\'")}')" title="Edit / Replace">✏️</button>
-              <button type="button" class="btn-micro btn-micro-danger" onclick="app.deletePhotoById('${p.photoId}')" title="Remove Photo">✕</button>
-            </div>
-          </div>
-        `).join('') + `
-          <button type="button" class="btn-table-photo-add-more" onclick="app.openRowPhotoModal('lubrication', 'slot_magnet_debris', 'Magnetic Stick Debris', 'Debris inspection on magnetic stick / drain plug', true)" title="Add another photo proof for magnetic stick">
-            +📷
-          </button>
-        `;
-      } else {
-        magnetContainer.innerHTML = '';
-      }
-    }
-
-    // Filter Housing multi-photos
-    const filterContainer = document.getElementById('filter-debris-photos-container');
-    if (filterContainer) {
-      const filterPhotos = PhotoManager.getPhotosByItemId(this.currentData.photos, 'slot_filter_debris');
-      if (filterPhotos.length > 0) {
-        filterContainer.innerHTML = filterPhotos.map((p, idx) => `
-          <div class="table-photo-card" title="${(p.caption || 'Filter Debris Proof ' + (idx + 1)).replace(/"/g, '&quot;')}">
-            <img src="${p.url}" class="table-photo-thumb" onclick="app.openPreviewModalSingle('${p.url}')" alt="Filter Photo ${idx + 1}">
-            <div class="table-photo-card-actions">
-              <button type="button" class="btn-micro" onclick="app.openEditPhotoModal('${p.photoId}', 'slot_filter_debris', 'Inline Filter Debris', '${(p.caption || '').replace(/'/g, "\\'")}')" title="Edit / Replace">✏️</button>
-              <button type="button" class="btn-micro btn-micro-danger" onclick="app.deletePhotoById('${p.photoId}')" title="Remove Photo">✕</button>
-            </div>
-          </div>
-        `).join('') + `
-          <button type="button" class="btn-table-photo-add-more" onclick="app.openRowPhotoModal('lubrication', 'slot_filter_debris', 'Inline Filter Debris', 'Inline filter element particle inspection', true)" title="Add another photo proof for filter">
-            +📷
-          </button>
-        `;
-      } else {
-        filterContainer.innerHTML = '';
-      }
-    }
   }
 
   markAllComponents(arrayName, status) {
@@ -3617,12 +3725,14 @@ class DashboardApp {
 
     // If editing/replacing a specific photo
     if (targetPhotoId) {
-      const existingPhoto = (this.currentData.photos || []).find(p => p && p.photoId === targetPhotoId);
-      if (existingPhoto && existingPhoto.url) {
-        this.modalPhotoBase64 = existingPhoto.url;
-        this.modalPhotoBase64List = [existingPhoto.url];
-        if (previewImg) previewImg.src = existingPhoto.url;
-        if (previewWrap) previewWrap.style.display = 'block';
+      const existingPhoto = (this.currentData.photos || []).find(p => p && (p.photoId === targetPhotoId || p.id === targetPhotoId));
+      if (existingPhoto) {
+        if (this._isValidPhotoBinaryUrl(existingPhoto.url)) {
+          this.modalPhotoBase64 = existingPhoto.url;
+          this.modalPhotoBase64List = [existingPhoto.url];
+          if (previewImg) previewImg.src = existingPhoto.url;
+          if (previewWrap) previewWrap.style.display = 'block';
+        }
         if (captionInput) captionInput.value = existingPhoto.caption || defaultCaption || label;
       }
     }
@@ -3652,6 +3762,7 @@ class DashboardApp {
     this.renderBearingsTable();
     this.renderGearsTable();
     this.renderAuxiliaryTables();
+    this.renderCustomInspectionsTable();
     this.renderSectionPhotos();
     this.renderPhotoGrid();
     this.debouncedSaveAndRender();
@@ -3667,6 +3778,7 @@ class DashboardApp {
       this.renderBearingsTable();
       this.renderGearsTable();
       this.renderAuxiliaryTables();
+      this.renderCustomInspectionsTable();
       this.renderSectionPhotos();
       this.renderPhotoGrid();
       this.debouncedSaveAndRender(false);
@@ -3694,20 +3806,30 @@ class DashboardApp {
   }
 
   // ==========================================
-  // PHOTO EVIDENCE HUB (CONSOLIDATED ZERO EMPTY CARDS)
+  // PHOTO EVIDENCE HUB (CONSOLIDATED ZERO EMPTY CARDS + MISSING HISTORY FALLBACK)
   // ==========================================
   renderPhotoGrid() {
     const container = document.getElementById('photo-evidence-container');
     if (!container) return;
 
-    const photos = (this.currentData.photos || []).filter(p => p && p.url);
+    const allPhotos = (this.currentData.photos || []).filter(Boolean);
+    const photos = allPhotos.filter(p => this._isValidPhotoBinaryUrl(p.url));
+    const missingPhotos = this._isHistoryEditSession
+      ? allPhotos.filter(p => !this._isValidPhotoBinaryUrl(p.url))
+      : [];
 
     const countBadge = document.getElementById('photo-hub-count-badge');
     if (countBadge) {
       countBadge.innerText = `Photos Documented: ${photos.length}`;
     }
 
-    if (photos.length === 0) {
+    const editBannerHtml = (this._isHistoryEditSession && missingPhotos.length > 0)
+      ? `<div class="history-edit-session-banner">
+           <span>ℹ️ ${missingPhotos.length} historical image binary(ies) are unavailable in this browser and are shown as category placeholders below. Upload a replacement image to restore visual evidence.</span>
+         </div>`
+      : '';
+
+    if (photos.length === 0 && missingPhotos.length === 0) {
       container.innerHTML = `
         <div class="photo-empty-state-box">
           <div class="empty-state-icon">📷</div>
@@ -3728,7 +3850,33 @@ class DashboardApp {
       return;
     }
 
-    container.innerHTML = `
+    const placeholderCardsHtml = missingPhotos.map(m => {
+      const meta = this.getHistoryPlaceholderMeta(m, m.slotId || m.inspectionItemId, m.category, m.label);
+      const itemId = m.slotId || m.inspectionItemId || m.photoId || m.id || '';
+      const pId = m.photoId || m.id || itemId;
+      const pointName = PhotoManager.getPhotoDisplayName(m, this.currentData.customSlots || []);
+      const safePidJs = String(pId || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      const safeItemJs = String(itemId || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      const safeLabelJs = String(pointName || meta.categoryLabel).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      const safeCapJs = String(m.caption || pointName || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      return `
+        <div class="hub-photo-placeholder-card ${meta.themeClass}" data-placeholder-slot="${this._escapeAttr(itemId)}">
+          <div class="hub-photo-placeholder-preview">
+            <span class="hub-photo-placeholder-icon">${meta.icon}</span>
+            <span class="hub-photo-placeholder-badge">${meta.categoryLabel}</span>
+            <div class="hub-photo-placeholder-title">${this._escapeHtml(pointName || meta.categoryLabel)}</div>
+            <div class="hub-photo-placeholder-hint">Historical image binary unavailable</div>
+          </div>
+          <div class="photo-card-actions">
+            <button type="button" class="btn btn-primary btn-sm" style="width: 100%; justify-content: center;" onclick="app.openEditPhotoModal('${safePidJs}', '${safeItemJs}', '${safeLabelJs}', '${safeCapJs}')">
+              + Add / Replace Photo
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    container.innerHTML = editBannerHtml + `
       <div class="attached-photos-grid">
         ${photos.map(p => {
           const pointName = PhotoManager.getPhotoDisplayName(p, this.currentData.customSlots || []);
@@ -3764,6 +3912,7 @@ class DashboardApp {
           </div>
         `;
         }).join('')}
+        ${placeholderCardsHtml}
       </div>
     `;
   }
@@ -4677,6 +4826,7 @@ class DashboardApp {
 
   debouncedSaveAndRender(shouldRenderPreview = true) {
     this._editGeneration = (this._editGeneration || 0) + 1;
+    this._hasUnsavedEditorChanges = true;
     const scheduledGen = this._editGeneration;
     if (this.currentData) {
       this.currentData.localUpdatedAt = new Date().toISOString();
@@ -4695,13 +4845,14 @@ class DashboardApp {
           this.setSaveStatus('error');
         } else if (scheduledGen === this._editGeneration) {
           this.setSaveStatus('saved');
+          this._hasUnsavedEditorChanges = false;
         } else {
           this.setSaveStatus('unsaved');
         }
 
         // CRITICAL MEMORY OPTIMIZATION: Only render preview if explicitly requested AND modal is active
         const modal = document.getElementById('report-modal');
-        const isModalVisible = modal && modal.classList.contains('active');
+        const isModalVisible = modal && modal.classList.contains('active') && !this._viewingHistoryReportData;
         if (shouldRenderPreview && isModalVisible) {
           this.renderPreview();
         }
@@ -4838,6 +4989,8 @@ class DashboardApp {
       }
 
       this.currentReportId = newReportId;
+      this._isHistoryEditSession = false;
+      this._hasUnsavedEditorChanges = false;
       this._editGeneration++;
       clearTimeout(this.saveTimeout);
       const res = await this.syncActiveReportToDB('Draft');
@@ -4905,6 +5058,8 @@ class DashboardApp {
       this.currentData.generalInfo.reportReviewer = '';
 
       this.currentReportId = newReportId;
+      this._isHistoryEditSession = false;
+      this._hasUnsavedEditorChanges = false;
       this._editGeneration++;
       clearTimeout(this.saveTimeout);
       if (!skipInitialCloudSave) {
@@ -5043,6 +5198,7 @@ class DashboardApp {
 
       await ReportDB.saveReport(record);
       this.saveDraftToLocalStorage(this.currentData, sessionUid);
+      this._hasUnsavedEditorChanges = false;
       this.setSaveStatus('saved');
 
       this._isSavingNamedReport = false;
@@ -5084,6 +5240,8 @@ class DashboardApp {
           PhotoManager.populateSamplePhotos(this.currentData);
         }
         this.currentReportId = (data.meta && data.meta.reportId) || `rep_${Date.now()}`;
+        this._isHistoryEditSession = false;
+        this._hasUnsavedEditorChanges = false;
         await this.syncActiveReportToDB(data.meta?.status || 'In Progress');
         this.saveDraftToLocalStorage(this.currentData, this.currentUser?.uid);
         this.renderWorkspace();
@@ -5149,6 +5307,7 @@ class DashboardApp {
     this.currentData.generalInfo.reportReviewer = relVal;
 
     await this.syncActiveReportToDB('Released');
+    this._hasUnsavedEditorChanges = false;
 
     this.closeReleaseModal();
     this.renderWorkspace();
@@ -5163,11 +5322,13 @@ class DashboardApp {
 
   // Live PDF Preview Modal
   async openReportModal() {
+    this._viewingHistoryReportData = null;
     this.syncFormToCurrentData();
     this.modalCurrentPage = 1;
     this.isEditPreviewMode = false;
     const btn = document.getElementById('btn-toggle-edit-preview');
     if (btn) {
+      btn.style.display = '';
       btn.innerHTML = '✏️ Edit Preview';
       btn.classList.remove('btn-editing-active', 'btn-success');
       btn.classList.add('btn-outline');
@@ -5183,6 +5344,9 @@ class DashboardApp {
     if (this.isEditPreviewMode) {
       this.toggleEditPreviewMode();
     }
+    this._viewingHistoryReportData = null;
+    const editBtn = document.getElementById('btn-toggle-edit-preview');
+    if (editBtn) editBtn.style.display = '';
     const modal = document.getElementById('report-modal');
     if (modal) modal.classList.remove('active');
     
@@ -5568,6 +5732,7 @@ class DashboardApp {
     setElHtml('users-stat-active', skeletonPlaceholder);
     setElHtml('users-stat-inactive', skeletonPlaceholder);
     setElHtml('users-stat-admins', skeletonPlaceholder);
+    setElHtml('users-badge-total-pill', 'Loading...');
     if (countDisplay) countDisplay.innerText = 'Loading users...';
 
     if (tableBody) {
@@ -5593,13 +5758,15 @@ class DashboardApp {
 
     try {
       if (!window.firebaseService) {
-        throw new Error('Firebase Service is not available.');
+        const svcErr = new Error('Firebase Service is not available.');
+        svcErr.code = 'firestore-unavailable';
+        throw svcErr;
       }
       this.allCloudUsers = await window.firebaseService.getAllUsersFromCloud();
 
-      // Compute exact counts from live data
+      // Compute exact counts from canonical Firestore dataset
       const total = this.allCloudUsers.length;
-      const active = this.allCloudUsers.filter(u => (u.status || '').toLowerCase() === 'active').length;
+      const active = this.allCloudUsers.filter(u => (u.status || 'active').toLowerCase() === 'active').length;
       const inactive = this.allCloudUsers.filter(u => (u.status || '').toLowerCase() === 'inactive').length;
       const admins = this.allCloudUsers.filter(u => (u.role || '').toLowerCase() === 'admin').length;
 
@@ -5618,6 +5785,18 @@ class DashboardApp {
       this.populateTeamDatalists();
     } catch (err) {
       console.error('[USER_RENDER_ERROR] Error fetching users from Firestore:', err);
+      const code = String(err?.code || '').toLowerCase();
+      const isPermErr = code.includes('permission-denied') || code.includes('unauthenticated') || code === 'auth-not-ready';
+      const isNetErr = code.includes('unavailable') || code.includes('network') || code.includes('deadline-exceeded') || navigator.onLine === false;
+      const errTitle = isPermErr
+        ? 'Permission Denied Loading Users'
+        : (isNetErr ? 'Network Error Loading Users' : 'Failed to Load User Accounts');
+      const errDesc = isPermErr
+        ? `Your signed-in account could not read the Firestore users collection (${this._escapeHtml(err?.message || code)}). Ensure your Firestore user document has role "admin".`
+        : (isNetErr
+            ? 'Unable to reach Cloud Firestore due to a network error or timeout. Please verify your internet connection and retry.'
+            : this._escapeHtml(err?.message || 'Unable to read canonical user records from Cloud Firestore.'));
+
       const setElDash = (id) => {
         const el = document.getElementById(id);
         if (el) el.innerText = '—';
@@ -5627,12 +5806,13 @@ class DashboardApp {
       setElDash('users-stat-inactive');
       setElDash('users-stat-admins');
       setElDash('users-badge-total-pill');
+      if (countDisplay) countDisplay.innerText = errTitle;
 
       if (tableBody) {
         tableBody.innerHTML = `
           <tr>
             <td colspan="6">
-              <div class="user-error-state">
+              <div class="user-error-state" data-error-kind="${isPermErr ? 'permission-denied' : (isNetErr ? 'network-error' : 'unknown-error')}">
                 <div class="user-state-icon" style="color: #dc2626; background: #fee2e2;">
                   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <circle cx="12" cy="12" r="10"></circle>
@@ -5640,8 +5820,8 @@ class DashboardApp {
                     <line x1="12" y1="16" x2="12.01" y2="16"></line>
                   </svg>
                 </div>
-                <div class="user-state-title">Failed to Load User Accounts</div>
-                <div class="user-state-desc">${err.message || 'Unable to connect to Cloud Firestore. Please verify your connection or permissions.'}</div>
+                <div class="user-state-title">${errTitle}</div>
+                <div class="user-state-desc">${errDesc}</div>
                 <button type="button" class="btn btn-outline" onclick="app.renderUsersSection()">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <polyline points="23 4 23 10 17 10"></polyline>
@@ -6032,18 +6212,86 @@ class DashboardApp {
     }
   }
 
-  async handleDeleteUser(uid, email) {
-    if (!confirm(`Are you sure you want to remove user profile for ${email} from Firestore database?\n\nThis action cannot be undone.`)) {
-      return;
+  handleDeleteUser(uid, email) {
+    if (!uid) return;
+    const targetUser = (this.allCloudUsers || []).find(u => u && (u.uid === uid || u.id === uid));
+    this.pendingDeleteUser = {
+      uid,
+      email: email || targetUser?.email || '—',
+      fullName: targetUser?.fullName || targetUser?.displayName || email || 'User',
+      role: (targetUser?.role || 'engineer').toUpperCase()
+    };
+
+    const setTxt = (id, val) => {
+      const el = document.getElementById(id);
+      if (el) el.innerText = val;
+    };
+    setTxt('del-user-modal-name', this.pendingDeleteUser.fullName);
+    setTxt('del-user-modal-email', this.pendingDeleteUser.email);
+    setTxt('del-user-modal-role', this.pendingDeleteUser.role);
+
+    const errBox = document.getElementById('del-user-modal-error');
+    if (errBox) {
+      errBox.style.display = 'none';
+      errBox.innerText = '';
     }
 
+    const modal = document.getElementById('user-delete-confirm-modal');
+    if (modal) modal.classList.add('active');
+  }
+
+  closeUserDeleteModal() {
+    if (this._isDeletingUser) return;
+    const modal = document.getElementById('user-delete-confirm-modal');
+    if (modal) modal.classList.remove('active');
+    const errBox = document.getElementById('del-user-modal-error');
+    if (errBox) {
+      errBox.style.display = 'none';
+      errBox.innerText = '';
+    }
+    this.pendingDeleteUser = null;
+  }
+
+  async executeConfirmedDeleteUser() {
+    const target = this.pendingDeleteUser;
+    if (!target || !target.uid || this._isDeletingUser) return;
+
+    this._isDeletingUser = true;
+    const btn = document.getElementById('btn-user-del-confirm');
+    const cancelBtn = document.getElementById('btn-user-del-cancel');
+    const errBox = document.getElementById('del-user-modal-error');
+    if (errBox) {
+      errBox.style.display = 'none';
+      errBox.innerText = '';
+    }
+    const origTxt = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = 'Deleting...';
+    }
+    if (cancelBtn) cancelBtn.disabled = true;
+
     try {
-      await window.firebaseService.deleteUserFromCloud(uid);
-      this.showToast(`✓ Removed user profile for ${email}`);
+      await window.firebaseService.deleteUserFromCloud(target.uid);
+      this._isDeletingUser = false;
+      this.closeUserDeleteModal();
+      this.showToast(`✓ Removed user profile for ${target.email}`);
       await this.renderUsersSection();
     } catch (err) {
       console.error('Error deleting user:', err);
-      this.showToast(`⚠️ Error: ${err.message}`);
+      const errMsg = err?.message || 'Permission denied or network error';
+      if (errBox) {
+        errBox.innerText = `Delete failed: ${errMsg}. User record was not removed.`;
+        errBox.style.display = 'block';
+      }
+      this.showToast(`⚠️ Error: ${errMsg}`);
+    } finally {
+      this._isDeletingUser = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = origTxt;
+      }
+      if (cancelBtn) cancelBtn.disabled = false;
     }
   }
 

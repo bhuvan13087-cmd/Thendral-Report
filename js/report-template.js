@@ -64,6 +64,13 @@ class ReportTemplate {
   /**
    * Safe data formatter helper to prevent undefined / null / NaN
    */
+  static isRenderablePhotoUrl(url) {
+    if (typeof url !== 'string') return false;
+    const t = url.trim();
+    if (!t || t === 'undefined' || t === 'null') return false;
+    return /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\r\n]+$/i.test(t) || /^https?:\/\//i.test(t);
+  }
+
   static safeVal(val, defaultVal = '') {
     if (val === undefined || val === null || (typeof val === 'number' && isNaN(val))) {
       return defaultVal;
@@ -134,7 +141,7 @@ class ReportTemplate {
       ? PhotoManager.deduplicatePhotosById(data.photos || [])
       : (data.photos || []);
     const uploadedPhotos = rawPhotos.filter(p => {
-      if (!p || !p.url || typeof p.url !== 'string' || p.url.trim().length === 0) return false;
+      if (!p || !this.isRenderablePhotoUrl(p.url)) return false;
       if (p.slotId === 'slot_gearbox_cover' || p.sectionId === 'report-info') return false;
       return true;
     });
@@ -415,6 +422,7 @@ class ReportTemplate {
         <span class="doc-id-item font-mono">GEARBOX S/N: <strong>${serialNo}</strong></span>
         <span class="doc-id-sep">•</span>
         <span class="doc-id-date">REPORT DATE: ${reportDate}</span>
+        ${(data && data._isRecipientCopy) ? '<span class="doc-id-sep">•</span><span class="recipient-copy-tag">EDITED RECIPIENT COPY</span>' : ''}
       </div>
     `;
   }
@@ -430,9 +438,10 @@ class ReportTemplate {
   // STANDARD PAGE FOOTER WITH DYNAMIC TOTAL PAGES
   // ==========================================
   static renderFooter(pageNum, totalPages, data) {
+    const recipientNote = (data && data._isRecipientCopy) ? ' • Edited Recipient Copy (Not Original Released Report)' : '';
     return `
       <div class="report-page-footer">
-        <span class="footer-page-num">Page ${pageNum}</span>
+        <span class="footer-page-num">Page ${pageNum}${recipientNote}</span>
       </div>
     `;
   }
@@ -487,7 +496,7 @@ class ReportTemplate {
     const companyWeb = this.safeVal(meta.companyWeb, 'www.thendralwind.com');
 
     const nameplatePhoto = (data && data.photos && data.photos.length > 0)
-      ? data.photos.find(p => p && p.url && (
+      ? data.photos.find(p => p && this.isRenderablePhotoUrl(p.url) && (
           p.slotId === 'slot_gearbox_cover' || 
           p.sectionId === 'report-info' || 
           (p.slotId === 'slot_gearbox_nameplate' && p.sectionId !== 'turbine-info' && p.sectionId !== 'turbine-specs')
@@ -513,6 +522,7 @@ class ReportTemplate {
             <div class="cover-title-section">
               <h1 class="cover-doc-title">SERVICE REPORT</h1>
               <div class="cover-gearbox-id">${gearboxIdHtml}</div>
+              ${(data && data._isRecipientCopy) ? '<div class="recipient-cover-notice">EDITED RECIPIENT COPY — TEXT ONLY (ORIGINAL PHOTOS & TEMPLATE PRESERVED)</div>' : ''}
             </div>
 
             <!-- Executive Metadata Table -->
@@ -1322,7 +1332,7 @@ class ReportTemplate {
 
   // Single Unbreakable Photo Evidence Card
   static renderDynamicPhotoCard(photo, customSlots = []) {
-    if (!photo || !photo.url) return '';
+    if (!photo || !this.isRenderablePhotoUrl(photo.url)) return '';
     const photoId = photo.photoId || photo.id || photo.slotId || '';
 
     const pointName = typeof PhotoManager !== 'undefined' && PhotoManager.getPhotoDisplayName 

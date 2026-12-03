@@ -275,6 +275,7 @@
 }
 
 .cover-title-section {
+  position: relative;
   margin: 0;
   display: flex;
   flex-direction: column;
@@ -1596,4 +1597,33 @@
 }
 .report-page.tpl-indigo-sky .photo-point-name {
   color: #312e81;
+}
+
+/* Recipient Edited Copy Clear Identification Label */
+.recipient-copy-tag {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #f59e0b;
+  padding: 0 5px;
+  border-radius: 2px;
+  font-weight: 800;
+  font-size: 6.8pt;
+}
+
+.recipient-cover-notice {
+  position: absolute;
+  top: 1.5mm;
+  right: 2mm;
+  margin: 0;
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #f59e0b;
+  font-size: 6.2pt;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+  z-index: 2;
 }
