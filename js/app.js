@@ -229,10 +229,34 @@ class DashboardApp {
     this.init();
   }
 
+  isGuestEditorRouteActive() {
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      return params.get('mode') === 'guest-edit'
+        || params.get('guest') === '1'
+        || window.location.pathname === '/guest-edit'
+        || document.documentElement.classList.contains('guest-edit-mode')
+        || (typeof window.GuestEditor !== 'undefined' && window.GuestEditor.isOpen);
+    } catch (e) {
+      return false;
+    }
+  }
+
   async init() {
     try {
       if (typeof history !== 'undefined' && 'scrollRestoration' in history) {
         history.scrollRestoration = 'manual';
+      }
+      // Allow public access strictly to the standalone Guest Editor route without triggering auth redirects or workspace init
+      if (this.isGuestEditorRouteActive()) {
+        const landingScreen = document.getElementById('login-landing-screen');
+        const workspaceLayout = document.getElementById('workspace-layout');
+        if (landingScreen) landingScreen.style.display = 'none';
+        if (workspaceLayout) workspaceLayout.style.display = 'none';
+        if (typeof window.GuestEditor !== 'undefined' && typeof window.GuestEditor.open === 'function') {
+          window.GuestEditor.open();
+        }
+        return;
       }
       if (typeof firebaseService === 'undefined') {
         await this.loadInitialData();
@@ -263,7 +287,9 @@ class DashboardApp {
   // FIREBASE CLOUD & AUTHENTICATION INTEGRATION
   // ==========================================
   setupFirebaseIntegration() {
+    if (this._firebaseIntegrationSetup) return;
     if (typeof firebaseService !== 'undefined') {
+      this._firebaseIntegrationSetup = true;
       firebaseService.onAuthStateChanged((user, profile) => {
         this.onAuthStateChanged(user, profile);
       });
@@ -271,6 +297,13 @@ class DashboardApp {
   }
 
   async onAuthStateChanged(user, profile) {
+    // Keep public Guest Editor isolated: never redirect to login or overwrite ?mode=guest-edit URL
+    if (this.isGuestEditorRouteActive()) {
+      const workspaceLayout = document.getElementById('workspace-layout');
+      if (workspaceLayout) workspaceLayout.style.display = 'none';
+      return;
+    }
+
     const landingScreen = document.getElementById('login-landing-screen');
     const workspaceLayout = document.getElementById('workspace-layout');
     const btnAuth = document.getElementById('btn-header-auth');
@@ -1404,6 +1437,7 @@ class DashboardApp {
   switchSection(sectionId) {
     // Unauthenticated Navigation Guard
     if (!this.isAuthenticated && !window.firebaseService?.currentUser) {
+      if (this.isGuestEditorRouteActive()) return;
       const landingScreen = document.getElementById('login-landing-screen');
       const workspaceLayout = document.getElementById('workspace-layout');
       if (landingScreen) landingScreen.style.display = 'flex';

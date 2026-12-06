@@ -2807,6 +2807,16 @@ textarea.form-control {
 }
 
 /* ==========================================================================
+/* Public Login-Free Guest Editor Route Guard */
+.guest-edit-mode .login-landing-screen,
+.guest-edit-mode .workspace-layout {
+  display: none !important;
+}
+
+.guest-edit-mode .guest-editor-screen {
+  display: flex !important;
+}
+
 /* Persistent Session State Guard (Eliminates login screen flash on page reload) */
 .session-active .login-landing-screen {
   display: none !important;

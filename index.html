@@ -14,13 +14,21 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
 
   <!-- Application Stylesheets -->
-  <link rel="stylesheet" href="styles/main.css?v=3.2.9">
+  <link rel="stylesheet" href="styles/main.css?v=3.3.0">
   <link rel="stylesheet" href="styles/print.css?v=3.1.7">
 
-  <!-- Early Persistent Session State Initializer -->
+  <!-- Early Persistent Session & Public Guest Route Initializer -->
   <script>
     (function() {
       try {
+        var params = new URLSearchParams(window.location.search || '');
+        var isGuestRoute = params.get('mode') === 'guest-edit'
+          || params.get('guest') === '1'
+          || window.location.pathname === '/guest-edit';
+        if (isGuestRoute) {
+          document.documentElement.classList.add('guest-edit-mode');
+          return;
+        }
         if (localStorage.getItem('thendral_has_session') === 'true') {
           document.documentElement.classList.add('session-active');
           const cachedRole = localStorage.getItem('thendral_cached_role') || 'admin';
@@ -2839,8 +2847,8 @@
   <script src="js/logo-data.js?v=3.1.1"></script>
   <script src="js/report-template.js?v=3.2.3"></script>
   <script src="js/pdf-exporter.js?v=3.2.4"></script>
-  <script src="js/app.js?v=3.3.4"></script>
-  <script src="js/guest-editor.js?v=1.0.1"></script>
+  <script src="js/app.js?v=3.3.5"></script>
+  <script src="js/guest-editor.js?v=1.0.2"></script>
 
 </body>
 </html>

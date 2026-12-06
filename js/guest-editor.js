@@ -135,12 +135,27 @@ const GuestEditor = {
     { value: 'Critical', label: 'Critical' }
   ],
 
+  isGuestRouteUrl() {
+    if (typeof window === 'undefined') return false;
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      return params.get('mode') === 'guest-edit'
+        || params.get('guest') === '1'
+        || window.location.pathname === '/guest-edit';
+    } catch (e) {
+      return false;
+    }
+  },
+
   open() {
     this.isOpen = true;
-    const screenEl = document.getElementById('guest-editor-screen');
-    if (screenEl) {
-      screenEl.style.display = 'flex';
-      screenEl.scrollTop = 0;
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.add('guest-edit-mode');
+      const screenEl = document.getElementById('guest-editor-screen');
+      if (screenEl) {
+        screenEl.style.display = 'flex';
+        screenEl.scrollTop = 0;
+      }
     }
     this.render();
   },
@@ -149,14 +164,29 @@ const GuestEditor = {
     this.isOpen = false;
     this.originalSnapshot = null;
     this.workingCopy = null;
-    const screenEl = document.getElementById('guest-editor-screen');
-    if (screenEl) screenEl.style.display = 'none';
-    const previewCont = document.getElementById('guest-report-preview-container');
-    if (previewCont) previewCont.innerHTML = '';
-    if (typeof window !== 'undefined' && (window.location.search.includes('mode=guest-edit') || window.location.pathname === '/guest-edit')) {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.remove('guest-edit-mode');
+      const screenEl = document.getElementById('guest-editor-screen');
+      if (screenEl) screenEl.style.display = 'none';
+      const previewCont = document.getElementById('guest-report-preview-container');
+      if (previewCont) previewCont.innerHTML = '';
+    }
+    if (typeof window !== 'undefined' && this.isGuestRouteUrl()) {
       try {
         window.history.replaceState(null, '', '/');
       } catch (e) {}
+    }
+    if (typeof window !== 'undefined' && window.app) {
+      const appInst = window.app;
+      if (!appInst._firebaseIntegrationSetup && typeof appInst.init === 'function') {
+        appInst.init();
+      }
+      if (!appInst.isAuthenticated && !window.firebaseService?.currentUser) {
+        const landingScreen = document.getElementById('login-landing-screen');
+        const workspaceLayout = document.getElementById('workspace-layout');
+        if (landingScreen) landingScreen.style.display = 'flex';
+        if (workspaceLayout) workspaceLayout.style.display = 'none';
+      }
     }
   },
 
@@ -691,14 +721,18 @@ const GuestEditor = {
 
 if (typeof window !== 'undefined') {
   window.GuestEditor = GuestEditor;
-  window.addEventListener('DOMContentLoaded', () => {
+  const _bootGuestRoute = () => {
     try {
-      const params = new URLSearchParams(window.location.search || '');
-      if (params.get('mode') === 'guest-edit' || params.get('guest') === '1' || window.location.pathname === '/guest-edit') {
+      if (GuestEditor.isGuestRouteUrl()) {
         GuestEditor.open();
       }
     } catch (e) {}
-  });
+  };
+  if (typeof document !== 'undefined' && document.readyState !== 'loading') {
+    _bootGuestRoute();
+  } else {
+    window.addEventListener('DOMContentLoaded', _bootGuestRoute);
+  }
 }
 if (typeof module !== 'undefined') {
   module.exports = { GuestEditor };
