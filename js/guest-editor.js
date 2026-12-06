@@ -12,7 +12,7 @@ const GuestEditor = {
   workingCopy: null,
   isOpen: false,
 
-  // Whitelisted editable text paths (nested under reportData)
+  // Whitelisted editable fields (nested under reportData)
   EDITABLE_TEXT_FIELDS: [
     { group: '1. General Information (Text Only)', key: 'generalInfo.customerName', label: 'Customer / Operator', type: 'text' },
     { group: '1. General Information (Text Only)', key: 'generalInfo.siteName', label: 'Site Name', type: 'text' },
@@ -21,6 +21,19 @@ const GuestEditor = {
     { group: '1. General Information (Text Only)', key: 'generalInfo.serviceEngineer', label: 'Service Engineer', type: 'text' },
     { group: '1. General Information (Text Only)', key: 'generalInfo.workExecutionStatus', label: 'Work Execution Status', type: 'text' },
     { group: '1. General Information (Text Only)', key: 'generalInfo.workScopeCategory', label: 'Work Scope Category', type: 'text' },
+    {
+      group: '1. General Information (Text Only)',
+      key: 'generalInfo.complaintSeverity',
+      label: 'Customer Urgency / Severity Level',
+      type: 'select',
+      options: [
+        { value: '', label: 'Select severity' },
+        { value: 'Low', label: 'Low (Routine Preventive Check)' },
+        { value: 'Moderate', label: 'Moderate (Operational Anomaly Noted)' },
+        { value: 'High', label: 'High (High Alarm / Derated Operation)' },
+        { value: 'Critical', label: 'Critical (Turbine Stopped / Immediate Action Required)' }
+      ]
+    },
     { group: '1. General Information (Text Only)', key: 'generalInfo.customerComplaintDesc', label: 'Customer Complaint & Diagnostics', type: 'textarea' },
     { group: '1. General Information (Text Only)', key: 'generalInfo.workPerformed', label: 'Work Performed & Service Actions', type: 'textarea' },
 
@@ -35,8 +48,36 @@ const GuestEditor = {
     { group: '2. Turbine & Lubrication (Text Only)', key: 'lubrication.oilCoolerFunction', label: 'Oil Cooler & Pump Function', type: 'text' },
     { group: '2. Turbine & Lubrication (Text Only)', key: 'lubrication.otherDetectionOil', label: 'Other Detection Oil', type: 'text' },
     { group: '2. Turbine & Lubrication (Text Only)', key: 'lubrication.breather', label: 'Breather', type: 'text' },
-    { group: '2. Turbine & Lubrication (Text Only)', key: 'lubrication.vibrations', label: 'Vibration Signature', type: 'text' },
-    { group: '2. Turbine & Lubrication (Text Only)', key: 'lubrication.noise', label: 'Acoustic / Meshing Sound', type: 'text' },
+    {
+      group: '2. Turbine & Lubrication (Text Only)',
+      key: 'lubrication.vibrations',
+      label: 'Vibration Signature',
+      type: 'select',
+      allowLegacyCustom: true,
+      options: [
+        { value: '', label: 'Select vibration level' },
+        { value: 'Normal', label: 'Normal' },
+        { value: 'Caution', label: 'Caution' },
+        { value: 'High', label: 'High' },
+        { value: 'Very High', label: 'Very High' },
+        { value: 'Unknown', label: 'Unknown' }
+      ]
+    },
+    {
+      group: '2. Turbine & Lubrication (Text Only)',
+      key: 'lubrication.noise',
+      label: 'Acoustic / Meshing Sound',
+      type: 'select',
+      allowLegacyCustom: true,
+      options: [
+        { value: '', label: 'Select sound level' },
+        { value: 'Normal', label: 'Normal' },
+        { value: 'Caution', label: 'Caution' },
+        { value: 'High Pitched', label: 'High Pitched' },
+        { value: 'Rough / Loud', label: 'Rough / Loud' },
+        { value: 'Unknown', label: 'Unknown' }
+      ]
+    },
     { group: '2. Turbine & Lubrication (Text Only)', key: 'lubrication.remarksAlignment', label: 'Magnetic Plug & Filter Remarks', type: 'textarea' },
 
     { group: '5. Executive Summary & General Remarks (Text Only)', key: 'bearingRemarks', label: 'Inspector Remarks on Bearings', type: 'textarea' },
@@ -46,6 +87,52 @@ const GuestEditor = {
     { group: '5. Executive Summary & General Remarks (Text Only)', key: 'summary.furtherJobs', label: 'Further Jobs Required', type: 'textarea' },
     { group: '5. Executive Summary & General Remarks (Text Only)', key: 'summary.lubricantRecommendation', label: 'Lubricant Recommendation', type: 'textarea' },
     { group: '5. Executive Summary & General Remarks (Text Only)', key: 'summary.generalRemarks', label: 'General Remarks', type: 'textarea' }
+  ],
+
+  // Existing inspection Decision & Severity selector options matching app tables
+  DECISION_SELECT_OPTIONS: [
+    { value: '', label: 'Select Decision' },
+    { value: 'Acceptable', label: '✓ Acceptable' },
+    { value: 'Caution', label: '⚠️ Caution' },
+    { value: 'Defect', label: '❌ Defect' },
+    { value: 'Reuse', label: 'Reuse (Rework by hand)' },
+    { value: 'Regrind', label: 'Regrind (Teeth regrinding)' },
+    { value: 'Rework', label: 'Rework (Surface rework)' },
+    { value: 'Replace by Upgrade', label: 'Replace by Upgrade' },
+    { value: 'Rework to Upgrade', label: 'Rework to Upgrade' },
+    { value: 'Replace by Oversize', label: 'Replace by Oversize' },
+    { value: 'Oversize', label: 'Oversize (Oversize bore)' },
+    { value: 'Flip', label: 'Flip (Flank reversal)' },
+    { value: 'Scrap', label: 'Scrap (Replace by new part)' },
+    { value: 'Scrap(Rework Gear)', label: 'Scrap(Rework Gear)' },
+    { value: 'std replacement part', label: 'std replacement part' },
+    { value: 'Not Acceptable', label: '✕ Not Acceptable' },
+    { value: 'Monitor', label: '👁️ Monitor' },
+    { value: 'Replace', label: '🔄 Replace' },
+    { value: 'Further Inspection Required', label: '🔍 Further Inspection' }
+  ],
+
+  AUX_DECISION_OPTIONS: [
+    { value: '', label: 'Select Decision' },
+    { value: 'Acceptable', label: '✓ Acceptable' },
+    { value: 'Caution', label: '⚠️ Caution' },
+    { value: 'Not Acceptable', label: '✕ Not Acceptable' }
+  ],
+
+  SEVERITY_SELECT_OPTIONS: [
+    { value: '', label: 'Select Severity' },
+    { value: 'High', label: '🔴 High' },
+    { value: 'Medium', label: '🟡 Medium' },
+    { value: 'Low', label: '🟢 Low' }
+  ],
+
+  CUSTOM_SEVERITY_OPTIONS: [
+    { value: '', label: 'Select Severity' },
+    { value: 'Normal', label: 'Normal' },
+    { value: 'Low', label: 'Low' },
+    { value: 'Moderate', label: 'Moderate' },
+    { value: 'High', label: 'High' },
+    { value: 'Critical', label: 'Critical' }
   ],
 
   open() {
@@ -169,45 +256,103 @@ const GuestEditor = {
 
   updateTextField(path, value) {
     if (!this.workingCopy) return;
-    const isAllowed = this.EDITABLE_TEXT_FIELDS.some(f => f.key === path);
-    if (!isAllowed) return; // Strict whitelist enforcement
-    this._setPath(this.workingCopy, path, this._sanitizeText(value));
+    const fieldDef = this.EDITABLE_TEXT_FIELDS.find(f => f.key === path);
+    if (!fieldDef) return; // Strict whitelist enforcement
+    const cleanVal = this._sanitizeText(value);
+    if (fieldDef.type === 'select' && !fieldDef.allowLegacyCustom && Array.isArray(fieldDef.options)) {
+      const allowedVals = fieldDef.options.map(o => o.value);
+      const origVal = this.originalSnapshot ? this._getPath(this.originalSnapshot.reportData, path) : '';
+      if (!allowedVals.includes(cleanVal) && cleanVal !== origVal) return;
+    }
+    this._setPath(this.workingCopy, path, cleanVal);
   },
 
-  updateArrayRowTextField(arrayName, index, field, value) {
+  _getRowSelectConfig(arrName, field) {
+    if (field === 'assessment') {
+      if (arrName === 'bearingAssessment' || arrName === 'gearAssessment') {
+        return this.DECISION_SELECT_OPTIONS;
+      }
+      if (arrName === 'boreAssessment' || arrName === 'shaftAssessment') {
+        return this.AUX_DECISION_OPTIONS;
+      }
+    }
+    if (field === 'decision' && arrName === 'customInspections') {
+      return this.DECISION_SELECT_OPTIONS;
+    }
+    if (field === 'severity') {
+      if (arrName === 'bearingAssessment' || arrName === 'gearAssessment') {
+        return this.SEVERITY_SELECT_OPTIONS;
+      }
+      if (arrName === 'customInspections') {
+        return this.CUSTOM_SEVERITY_OPTIONS;
+      }
+    }
+    return null;
+  },
+
+  _refreshPreviewIfVisible() {
+    if (typeof document === 'undefined') return;
+    const wrap = document.getElementById('guest-preview-wrap');
+    if (wrap && wrap.style.display === 'block') {
+      this.renderPreview();
+    }
+  },
+
+  updateArrayRowTextField(arrayName, index, field, value, selectEl = null) {
     if (!this.workingCopy) return;
     const ALLOWED_ROW_FIELDS = {
-      bearingAssessment: ['location', 'observation'],
-      gearAssessment: ['location', 'observation'],
-      boreAssessment: ['location', 'observation'],
-      shaftAssessment: ['location', 'observation'],
-      customInspections: ['conditionOf', 'location', 'damage', 'remark']
+      bearingAssessment: ['location', 'observation', 'assessment', 'severity'],
+      gearAssessment: ['location', 'observation', 'assessment', 'severity'],
+      boreAssessment: ['location', 'observation', 'assessment'],
+      shaftAssessment: ['location', 'observation', 'assessment'],
+      customInspections: ['conditionOf', 'location', 'severity', 'damage', 'decision', 'remark']
     };
     const allowedFields = ALLOWED_ROW_FIELDS[arrayName];
     if (!allowedFields || !allowedFields.includes(field)) return;
     const arr = this.workingCopy[arrayName];
     if (!Array.isArray(arr) || !arr[index]) return;
-    arr[index][field] = this._sanitizeText(value);
+
+    const cleanVal = this._sanitizeText(value);
+    const selectOptions = this._getRowSelectConfig(arrayName, field);
+    if (selectOptions) {
+      const allowedVals = selectOptions.map(o => o.value);
+      const origArr = this.originalSnapshot?.reportData?.[arrayName];
+      const origRowVal = (Array.isArray(origArr) && origArr[index]) ? origArr[index][field] : '';
+      // Also preserve legacy lowercase/alternate original values (e.g. 'Not acceptable' or 'Accept')
+      if (!allowedVals.includes(cleanVal) && cleanVal !== origRowVal) return;
+      arr[index][field] = cleanVal;
+      if (selectEl && selectEl.classList) {
+        if (field === 'severity') {
+          selectEl.className = `form-control severity-select ${cleanVal ? 'sev-' + cleanVal.toLowerCase() : ''}`;
+        } else {
+          selectEl.className = `form-control decision-select ${cleanVal ? 'dec-' + cleanVal.toLowerCase().replace(/[\s()]+/g, '-') : ''}`;
+        }
+      }
+      this._refreshPreviewIfVisible();
+      return;
+    }
+
+    arr[index][field] = cleanVal;
   },
 
-  // Rebuilds clean export payload strictly from immutable originalSnapshot + whitelisted recipient text edits ONLY
+  // Rebuilds clean export payload strictly from immutable originalSnapshot + whitelisted recipient edits ONLY
   buildExportData() {
     if (!this.originalSnapshot || !this.workingCopy) return null;
     const exportData = JSON.parse(JSON.stringify(this.originalSnapshot.reportData));
 
-    // Apply only whitelisted top-level/nested text fields (keep raw strings until full deep HTML escape below)
+    // Apply only whitelisted top-level/nested fields (keep raw strings until full deep HTML escape below)
     this.EDITABLE_TEXT_FIELDS.forEach(f => {
       const editedVal = this._getPath(this.workingCopy, f.key);
       this._setPath(exportData, f.key, this._sanitizeText(editedVal));
     });
 
-    // Apply only whitelisted text fields inside existing assessment rows (no row add/remove/decision/severity change)
+    // Apply only whitelisted fields inside existing assessment rows (no row add/remove or photo/metadata changes)
     const ROW_TEXT_FIELDS = {
-      bearingAssessment: ['location', 'observation'],
-      gearAssessment: ['location', 'observation'],
-      boreAssessment: ['location', 'observation'],
-      shaftAssessment: ['location', 'observation'],
-      customInspections: ['conditionOf', 'location', 'damage', 'remark']
+      bearingAssessment: ['location', 'observation', 'assessment', 'severity'],
+      gearAssessment: ['location', 'observation', 'assessment', 'severity'],
+      boreAssessment: ['location', 'observation', 'assessment'],
+      shaftAssessment: ['location', 'observation', 'assessment'],
+      customInspections: ['conditionOf', 'location', 'severity', 'damage', 'decision', 'remark']
     };
     Object.keys(ROW_TEXT_FIELDS).forEach(arrKey => {
       const origArr = exportData[arrKey];
@@ -312,13 +457,38 @@ const GuestEditor = {
 
     const groups = [...new Set(this.EDITABLE_TEXT_FIELDS.map(f => f.group))];
 
-    const renderRowTable = (title, arrName, cols) => {
+    const renderSelectHtml = (options, currentVal, onChangeAttr, selectClass) => {
+      const safeVal = currentVal === undefined || currentVal === null ? '' : String(currentVal);
+      const hasExact = options.some(o => o.value === safeVal);
+      // Match case-insensitive legacy e.g. 'Not acceptable' cleanly when rendering
+      const ciMatch = !hasExact && safeVal
+        ? options.find(o => o.value && o.value.toLowerCase() === safeVal.toLowerCase())
+        : null;
+      const selectedVal = ciMatch ? ciMatch.value : safeVal;
+      const extraLegacyOpt = (!hasExact && !ciMatch && safeVal)
+        ? `<option value="${this._escHtml(safeVal)}" selected>${this._escHtml(safeVal)}</option>`
+        : '';
+
+      return `
+        <select class="${selectClass}" onchange="${onChangeAttr}">
+          ${extraLegacyOpt}
+          ${options.map(o => `<option value="${this._escHtml(o.value)}" ${selectedVal === o.value ? 'selected' : ''}>${this._escHtml(o.label)}</option>`).join('')}
+        </select>
+      `;
+    };
+
+    const renderRowTable = (title, arrName, cols, selectSpec = {}) => {
       const rows = this.workingCopy[arrName];
       if (!Array.isArray(rows) || rows.length === 0) return '';
+      const decisionField = selectSpec.decisionField || null;
+      const decisionOptions = selectSpec.decisionOptions || null;
+      const severityField = selectSpec.severityField || null;
+      const severityOptions = selectSpec.severityOptions || null;
+
       return `
         <div class="form-card" style="margin-bottom:16px;">
           <div class="form-card-header">
-            <span class="form-card-title">${title} (Text Fields Only)</span>
+            <span class="form-card-title">${title}</span>
           </div>
           <div class="form-card-body" style="padding:0;">
             <div class="table-responsive">
@@ -326,22 +496,48 @@ const GuestEditor = {
                 <thead>
                   <tr>
                     ${cols.map(c => `<th>${c.label}</th>`).join('')}
-                    <th>Locked Rating / Status</th>
+                    ${decisionField ? '<th>Decision / Status</th>' : ''}
+                    ${severityField ? '<th>Severity</th>' : ''}
                   </tr>
                 </thead>
                 <tbody>
-                  ${rows.map((row, idx) => `
-                    <tr>
-                      ${cols.map(c => `
-                        <td>
-                          <input type="text" class="form-control" value="${this._escHtml(row[c.field] || '')}" oninput="GuestEditor.updateArrayRowTextField('${arrName}', ${idx}, '${c.field}', this.value)">
-                        </td>
-                      `).join('')}
-                      <td>
-                        <span class="guest-locked-pill">🔒 ${this._escHtml(row.assessment || row.decision || 'Acceptable')}${row.severity ? ' • ' + this._escHtml(row.severity) : ''}</span>
-                      </td>
-                    </tr>
-                  `).join('')}
+                  ${rows.map((row, idx) => {
+                    const decVal = decisionField
+                      ? (row[decisionField] !== undefined ? row[decisionField] : (decisionField === 'assessment' && row.decision !== undefined ? row.decision : ''))
+                      : '';
+                    const decClass = decVal ? `dec-${String(decVal).toLowerCase().replace(/[\s()]+/g, '-')}` : '';
+                    const sevVal = severityField ? (row[severityField] || '') : '';
+                    const sevClass = sevVal ? `sev-${String(sevVal).toLowerCase()}` : '';
+                    return `
+                      <tr>
+                        ${cols.map(c => `
+                          <td>
+                            <input type="text" class="form-control" value="${this._escHtml(row[c.field] || '')}" oninput="GuestEditor.updateArrayRowTextField('${arrName}', ${idx}, '${c.field}', this.value)">
+                          </td>
+                        `).join('')}
+                        ${decisionField ? `
+                          <td>
+                            ${renderSelectHtml(
+                              decisionOptions,
+                              decVal,
+                              `GuestEditor.updateArrayRowTextField('${arrName}', ${idx}, '${decisionField}', this.value, this)`,
+                              `form-control decision-select ${decClass}`
+                            )}
+                          </td>
+                        ` : ''}
+                        ${severityField ? `
+                          <td>
+                            ${renderSelectHtml(
+                              severityOptions,
+                              sevVal,
+                              `GuestEditor.updateArrayRowTextField('${arrName}', ${idx}, '${severityField}', this.value, this)`,
+                              `form-control severity-select ${sevClass}`
+                            )}
+                          </td>
+                        ` : ''}
+                      </tr>
+                    `;
+                  }).join('')}
                 </tbody>
               </table>
             </div>
@@ -389,7 +585,21 @@ const GuestEditor = {
           <div class="form-card-body">
             <div class="form-grid-2">
               ${this.EDITABLE_TEXT_FIELDS.filter(f => f.group === grp).map(f => {
-                const val = this._escHtml(this._getPath(this.workingCopy, f.key));
+                const rawVal = this._getPath(this.workingCopy, f.key);
+                const val = this._escHtml(rawVal);
+                if (f.type === 'select' && Array.isArray(f.options)) {
+                  const rawStr = rawVal === undefined || rawVal === null ? '' : String(rawVal);
+                  const hasExact = f.options.some(o => o.value === rawStr);
+                  return `
+                    <div class="form-group">
+                      <label class="form-label">${f.label}</label>
+                      <select class="form-control font-semibold" onchange="GuestEditor.updateTextField('${f.key}', this.value); GuestEditor._refreshPreviewIfVisible();">
+                        ${!hasExact && rawStr ? `<option value="${val}" selected>${val}</option>` : ''}
+                        ${f.options.map(o => `<option value="${this._escHtml(o.value)}" ${rawStr === o.value ? 'selected' : ''}>${this._escHtml(o.label)}</option>`).join('')}
+                      </select>
+                    </div>
+                  `;
+                }
                 if (f.type === 'textarea') {
                   return `
                     <div class="form-group full-col">
@@ -413,29 +623,50 @@ const GuestEditor = {
       ${renderRowTable('3. Condition of Bearings Observations', 'bearingAssessment', [
         { field: 'location', label: 'Bearing Location' },
         { field: 'observation', label: 'Damage / Findings' }
-      ])}
+      ], {
+        decisionField: 'assessment',
+        decisionOptions: this.DECISION_SELECT_OPTIONS,
+        severityField: 'severity',
+        severityOptions: this.SEVERITY_SELECT_OPTIONS
+      })}
 
       ${renderRowTable('4. Condition of Gears Observations', 'gearAssessment', [
         { field: 'location', label: 'Gear Mesh Stage' },
         { field: 'observation', label: 'Damage / Findings' }
-      ])}
+      ], {
+        decisionField: 'assessment',
+        decisionOptions: this.DECISION_SELECT_OPTIONS,
+        severityField: 'severity',
+        severityOptions: this.SEVERITY_SELECT_OPTIONS
+      })}
 
       ${renderRowTable('4b. Housing Bores Observations', 'boreAssessment', [
         { field: 'location', label: 'Bore Location' },
         { field: 'observation', label: 'Findings' }
-      ])}
+      ], {
+        decisionField: 'assessment',
+        decisionOptions: this.AUX_DECISION_OPTIONS
+      })}
 
       ${renderRowTable('4c. Shafts & Keyways Observations', 'shaftAssessment', [
         { field: 'location', label: 'Shaft Location' },
         { field: 'observation', label: 'Findings' }
-      ])}
+      ], {
+        decisionField: 'assessment',
+        decisionOptions: this.AUX_DECISION_OPTIONS
+      })}
 
       ${renderRowTable('4d. Custom Subsystem Observations', 'customInspections', [
         { field: 'conditionOf', label: 'Condition Of' },
         { field: 'location', label: 'Location' },
         { field: 'damage', label: 'Damage' },
         { field: 'remark', label: 'Remark' }
-      ])}
+      ], {
+        decisionField: 'decision',
+        decisionOptions: this.DECISION_SELECT_OPTIONS,
+        severityField: 'severity',
+        severityOptions: this.CUSTOM_SEVERITY_OPTIONS
+      })}
 
       <div class="form-card" style="margin-bottom:16px;">
         <div class="form-card-header">
