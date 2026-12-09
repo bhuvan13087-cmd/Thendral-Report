@@ -1,15 +1,112 @@
 /**
- * Guest Recipient Text-Only PDF Editor
- * Strictly isolated stateless workflow:
- * - Parses embedded immutable snapshot from an exported Thendral PDF bundle
- * - Never accesses or writes to Firestore, PhotoDB, ReportDB, or internal Admin/Auth state
- * - Allows editing TEXT CONTENT ONLY while locking photos, templateId, layout, metadata, and report identity
- * - Generates an independent recipient-copy A4 PDF using ReportTemplate + PDFExporter
+ * Guest Recipient PDF Editor
+ * Isolated login-free workflow:
+ * - Parses embedded immutable snapshot (V1/V2/V3) from an exported Thendral PDF bundle
+ * - Never accesses or writes to Firestore, Admin ReportDB, PhotoDB, or Admin Auth state
+ * - Persists recipient's own independent saved copies in dedicated browser IndexedDB store
+ * - Generates clean final A4 PDFs using ReportTemplate + PDFExporter
  */
+
+const GuestReportDB = {
+  dbName: 'ThendralRecipientReportsDB',
+  storeName: 'recipient_reports',
+  db: null,
+
+  async openDB() {
+    if (this.db) return this.db;
+    if (typeof indexedDB === 'undefined') {
+      throw new Error('IndexedDB is unavailable in this environment.');
+    }
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open(this.dbName, 1);
+      request.onupgradeneeded = (e) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains(this.storeName)) {
+          const store = db.createObjectStore(this.storeName, { keyPath: 'id' });
+          store.createIndex('documentNumber', 'documentNumber', { unique: false });
+          store.createIndex('updatedAt', 'updatedAt', { unique: false });
+        }
+      };
+      request.onsuccess = (e) => {
+        this.db = e.target.result;
+        resolve(this.db);
+      };
+      request.onerror = (e) => reject(e.target.error);
+    });
+  },
+
+  async saveCopy(record) {
+    const db = await this.openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction([this.storeName], 'readwrite');
+      const store = tx.objectStore(this.storeName);
+      store.put(record);
+      tx.oncomplete = () => resolve(record);
+      tx.onerror = (e) => reject(e.target.error);
+      tx.onabort = (e) => reject((e && e.target && e.target.error) || new Error('Guest copy save aborted'));
+    });
+  },
+
+  async getAllCopies() {
+    if (typeof indexedDB === 'undefined') return [];
+    try {
+      const db = await this.openDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction([this.storeName], 'readonly');
+        const store = tx.objectStore(this.storeName);
+        const req = store.getAll();
+        req.onsuccess = () => {
+          const list = Array.isArray(req.result) ? req.result : [];
+          list.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+          resolve(list);
+        };
+        req.onerror = (e) => reject(e.target.error);
+      });
+    } catch (err) {
+      return [];
+    }
+  },
+
+  async getCopyById(id) {
+    if (!id || typeof indexedDB === 'undefined') return null;
+    try {
+      const db = await this.openDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction([this.storeName], 'readonly');
+        const store = tx.objectStore(this.storeName);
+        const req = store.get(id);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = (e) => reject(e.target.error);
+      });
+    } catch (err) {
+      return null;
+    }
+  },
+
+  async deleteCopy(id) {
+    if (!id || typeof indexedDB === 'undefined') return false;
+    try {
+      const db = await this.openDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction([this.storeName], 'readwrite');
+        const store = tx.objectStore(this.storeName);
+        store.delete(id);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = (e) => reject(e.target.error);
+        tx.onabort = (e) => reject((e && e.target && e.target.error) || new Error('Guest copy delete aborted'));
+      });
+    } catch (err) {
+      return false;
+    }
+  }
+};
 
 const GuestEditor = {
   originalSnapshot: null,
   workingCopy: null,
+  activeSavedRecordId: null,
+  savedReports: [],
+  _isSavingAndGenerating: false,
   isOpen: false,
 
   // Whitelisted editable fields (nested under reportData)
@@ -158,12 +255,15 @@ const GuestEditor = {
       }
     }
     this.render();
+    this.refreshSavedReportsList();
   },
 
   close() {
     this.isOpen = false;
     this.originalSnapshot = null;
     this.workingCopy = null;
+    this.activeSavedRecordId = null;
+    this.closeSaveConfirmModal();
     if (typeof document !== 'undefined') {
       document.documentElement.classList.remove('guest-edit-mode');
       const screenEl = document.getElementById('guest-editor-screen');
@@ -190,11 +290,24 @@ const GuestEditor = {
     }
   },
 
+  async refreshSavedReportsList() {
+    this.savedReports = await GuestReportDB.getAllCopies();
+    this._renderSavedReportsDom();
+  },
+
+  _renderSavedReportsDom() {
+    if (typeof document === 'undefined') return;
+    const container = document.getElementById('guest-saved-reports-container');
+    if (container) {
+      container.innerHTML = this._buildSavedReportsHtml();
+    }
+  },
+
   resetCopyToOriginal() {
     if (!this.originalSnapshot) return;
     this.workingCopy = JSON.parse(JSON.stringify(this.originalSnapshot.reportData));
     this.render();
-    this._showStatus('Reset text copy back to the original PDF snapshot.', 'info');
+    this._showStatus('Reset fields back to the original PDF snapshot.', 'info');
   },
 
   async handleFileSelect(file) {
@@ -212,13 +325,14 @@ const GuestEditor = {
     } catch (err) {
       this.originalSnapshot = null;
       this.workingCopy = null;
+      this.activeSavedRecordId = null;
       this.render();
       this._showStatus(this._escHtml(err.message || 'Failed to read PDF file.'), 'error');
       return null;
     }
   },
 
-  // Stateless import: creates a brand-new independent in-memory working copy from the immutable PDF snapshot
+  // Fresh independent import from PDF snapshot (never overwrites existing saved recipient copies)
   loadFromArrayBuffer(arrayBuffer, filename = 'report.pdf') {
     if (typeof PDFExporter === 'undefined' || typeof PDFExporter.extractReportSnapshotFromPDF !== 'function') {
       throw new Error('PDF bundle reader is unavailable.');
@@ -226,9 +340,127 @@ const GuestEditor = {
     const snapshot = PDFExporter.extractReportSnapshotFromPDF(arrayBuffer);
     this.originalSnapshot = snapshot;
     this.workingCopy = JSON.parse(JSON.stringify(snapshot.reportData));
+    this.activeSavedRecordId = null;
     this.render();
-    this._showStatus(`Imported independent text-only copy from "${this._escHtml(filename)}" (${snapshot.photos.length} original photos locked).`, 'success');
+    this._showStatus(`Imported report "${this._escHtml(filename)}" (${snapshot.photos.length} original photos preserved).`, 'success');
     return snapshot;
+  },
+
+  async openSavedReport(recordId) {
+    if (!recordId) return null;
+    const rec = await GuestReportDB.getCopyById(recordId);
+    if (!rec || !rec.originalSnapshot || !rec.workingCopy) {
+      this._showStatus('Saved report copy could not be found in local browser storage.', 'error');
+      return null;
+    }
+    this.originalSnapshot = JSON.parse(JSON.stringify(rec.originalSnapshot));
+    this.workingCopy = JSON.parse(JSON.stringify(rec.workingCopy));
+    this.activeSavedRecordId = rec.id;
+    this.render();
+    this._showStatus(`Opened saved copy "${this._escHtml(rec.documentNumber || 'Report')}" (${this._escHtml(rec.customerName || 'Saved Copy')}).`, 'info');
+    return rec;
+  },
+
+  async deleteSavedReport(recordId) {
+    if (!recordId) return false;
+    const ok = await GuestReportDB.deleteCopy(recordId);
+    if (ok && this.activeSavedRecordId === recordId) {
+      this.activeSavedRecordId = null;
+    }
+    await this.refreshSavedReportsList();
+    if (ok) {
+      this._showStatus('Removed saved report copy from local browser storage.', 'info');
+    }
+    return ok;
+  },
+
+  async saveCurrentCopyToDB() {
+    if (!this.originalSnapshot || !this.workingCopy) {
+      throw new Error('No active report session to save.');
+    }
+    const meta = this.originalSnapshot.reportData?.meta || {};
+    const gen = this.workingCopy.generalInfo || {};
+    const turb = this.workingCopy.turbine || {};
+    const now = new Date().toISOString();
+
+    const existing = this.activeSavedRecordId
+      ? await GuestReportDB.getCopyById(this.activeSavedRecordId)
+      : null;
+
+    const docNo = meta.reportDocNo || 'TWT-Report';
+    const recordId = existing?.id
+      || `grec_${docNo.replace(/[^A-Za-z0-9_-]/g, '')}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    const record = {
+      id: recordId,
+      sourceSnapshotId: this.originalSnapshot.snapshotId || '',
+      documentNumber: docNo,
+      edition: meta.edition || 'A',
+      reportName: meta.reportName || this.workingCopy.reportName || '',
+      customerName: gen.customerName || '',
+      siteName: gen.siteName || '',
+      turbineNumber: turb.turbineNumber || '',
+      templateId: this.originalSnapshot.templateId || 'classic',
+      photoCount: (this.originalSnapshot.photos || []).length,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+      originalSnapshot: JSON.parse(JSON.stringify(this.originalSnapshot)),
+      workingCopy: JSON.parse(JSON.stringify(this.workingCopy))
+    };
+
+    await GuestReportDB.saveCopy(record);
+    this.activeSavedRecordId = record.id;
+    await this.refreshSavedReportsList();
+    return record;
+  },
+
+  requestSaveAndGenerateReport() {
+    if (!this.originalSnapshot || !this.workingCopy) return;
+    const modal = document.getElementById('guest-save-confirm-modal');
+    if (modal) {
+      modal.classList.add('active');
+    }
+  },
+
+  closeSaveConfirmModal() {
+    const modal = document.getElementById('guest-save-confirm-modal');
+    if (modal) {
+      modal.classList.remove('active');
+    }
+  },
+
+  async confirmSaveAndGenerateReport() {
+    if (this._isSavingAndGenerating) return;
+    if (!this.originalSnapshot || !this.workingCopy) {
+      this.closeSaveConfirmModal();
+      return;
+    }
+
+    this._isSavingAndGenerating = true;
+    const confirmBtn = document.getElementById('btn-guest-save-confirm');
+    const cancelBtn = document.getElementById('btn-guest-save-cancel');
+    const origConfirmHtml = confirmBtn ? confirmBtn.innerHTML : '';
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.innerHTML = 'Saving & Generating PDF...';
+    }
+    if (cancelBtn) cancelBtn.disabled = true;
+
+    try {
+      const saved = await this.saveCurrentCopyToDB();
+      this.closeSaveConfirmModal();
+      await this.downloadFinalPDF({ savedRecord: saved });
+    } catch (err) {
+      this.closeSaveConfirmModal();
+      this._showStatus(`Save failed: ${this._escHtml(err?.message || 'Unable to save report copy locally.')}`, 'error');
+    } finally {
+      this._isSavingAndGenerating = false;
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.innerHTML = origConfirmHtml;
+      }
+      if (cancelBtn) cancelBtn.disabled = false;
+    }
   },
 
   _getPath(obj, path) {
@@ -399,11 +631,10 @@ const GuestEditor = {
       });
     });
 
-    // Strictly lock original photos & metadata & template & mark clearly as Recipient Edited Copy
+    // Strictly lock original photos & metadata & template (no visible edited/modified labels)
     exportData.photos = JSON.parse(JSON.stringify(this.originalSnapshot.photos || []));
     const safeHtmlData = this._escapeDeepForHtmlTemplate(exportData);
     safeHtmlData._isRecipientCopy = true;
-    safeHtmlData._recipientCopyAt = new Date().toISOString();
     return safeHtmlData;
   },
 
@@ -417,7 +648,7 @@ const GuestEditor = {
     if (wrap) wrap.style.display = 'block';
   },
 
-  async downloadEditedPDF() {
+  async downloadFinalPDF(options = {}) {
     if (!this.originalSnapshot || !this.workingCopy) return;
     const previewContainer = document.getElementById('guest-report-preview-container');
     if (!previewContainer) return;
@@ -425,17 +656,19 @@ const GuestEditor = {
     this.renderPreview();
     const meta = this.originalSnapshot.reportData?.meta || {};
     const docNo = meta.reportDocNo || 'TWT-Report';
-    const outFilename = `${docNo}_RecipientCopy.pdf`;
+    const edition = meta.edition || 'A';
+    const outFilename = `${docNo}_${edition}.pdf`;
 
-    const btn = document.getElementById('btn-guest-download-pdf');
+    const btn = document.getElementById('btn-guest-save-generate-report');
     const origHtml = btn ? btn.innerHTML : '';
     if (btn) {
       btn.disabled = true;
-      btn.innerHTML = 'Generating Edited PDF...';
+      btn.innerHTML = 'Generating Final PDF...';
     }
     try {
       await PDFExporter.downloadPDF('guest-report-preview-container', outFilename, { skipEmbedSnapshot: true });
-      this._showStatus(`Generated independent edited PDF "${this._escHtml(outFilename)}". Original report and photos remained unchanged.`, 'success');
+      const savedNote = options && options.savedRecord ? 'Saved report copy and generated final PDF' : 'Generated final PDF';
+      this._showStatus(`${savedNote} "${this._escHtml(outFilename)}". Original Admin report remains unchanged.`, 'success');
     } catch (err) {
       this._showStatus(`PDF generation error: ${this._escHtml(err.message || 'Unable to generate PDF')}`, 'error');
     } finally {
@@ -444,6 +677,42 @@ const GuestEditor = {
         btn.innerHTML = origHtml;
       }
     }
+  },
+
+  // Backward-compatible alias
+  async downloadEditedPDF() {
+    return this.downloadFinalPDF();
+  },
+
+  _buildSavedReportsHtml() {
+    const list = Array.isArray(this.savedReports) ? this.savedReports : [];
+    if (list.length === 0) return '';
+    return `
+      <div class="guest-saved-reports-card">
+        <div class="form-card-header" style="display:flex;justify-content:space-between;align-items:center;">
+          <span class="form-card-title">Saved Reports (${list.length})</span>
+          <span style="font-size:0.75rem;color:#64748b;">Stored locally in this browser</span>
+        </div>
+        <div class="guest-saved-list">
+          ${list.map(rec => {
+            const isCurrent = this.activeSavedRecordId && this.activeSavedRecordId === rec.id;
+            const dateStr = rec.updatedAt ? new Date(rec.updatedAt).toLocaleString() : '';
+            return `
+              <div class="guest-saved-row ${isCurrent ? 'is-active' : ''}" data-guest-record-id="${this._escHtml(rec.id)}">
+                <div>
+                  <div class="guest-saved-meta-main">${this._escHtml(rec.documentNumber || 'Report')} • ${this._escHtml(rec.customerName || 'Untitled Customer')}</div>
+                  <div class="guest-saved-meta-sub">${rec.turbineNumber ? `Turbine: ${this._escHtml(rec.turbineNumber)} • ` : ''}${rec.photoCount || 0} photos${dateStr ? ` • Saved ${this._escHtml(dateStr)}` : ''}</div>
+                </div>
+                <div class="guest-saved-actions">
+                  <button type="button" class="btn btn-primary btn-sm" onclick="GuestEditor.openSavedReport('${this._escHtml(rec.id)}')">Open Report</button>
+                  <button type="button" class="btn btn-outline btn-sm" onclick="GuestEditor.deleteSavedReport('${this._escHtml(rec.id)}')">Delete</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
   },
 
   _showStatus(msg, kind = '') {
@@ -468,13 +737,14 @@ const GuestEditor = {
         <div class="guest-upload-card">
           <div class="guest-upload-icon">📄</div>
           <h2>Import Received Report PDF</h2>
-          <p>Select the Wind Turbine Service Report PDF you received via WhatsApp to create your own independent text-only editable copy.</p>
-          <p class="guest-security-note">🔒 Original report data, photos, and PDF layout remain locked. Your edits stay completely private to this session and never modify the sender's report.</p>
+          <p>Select the Wind Turbine Service Report PDF you received via WhatsApp to create your own independent editable copy.</p>
+          <p class="guest-security-note">🔒 Original report photos, signatures, and PDF layout remain preserved. Your saved copy is stored locally and never affects the sender's report.</p>
           <label class="btn btn-primary guest-upload-btn">
             <span>Select Received PDF File</span>
             <input type="file" id="guest-pdf-file-input" accept="application/pdf,.pdf" style="display:none;" onchange="if(this.files && this.files[0]) GuestEditor.handleFileSelect(this.files[0])">
           </label>
         </div>
+        <div id="guest-saved-reports-container">${this._buildSavedReportsHtml()}</div>
       `;
       return;
     }
@@ -601,11 +871,13 @@ const GuestEditor = {
             <span>Import Another PDF</span>
             <input type="file" accept="application/pdf,.pdf" style="display:none;" onchange="if(this.files && this.files[0]) GuestEditor.handleFileSelect(this.files[0])">
           </label>
-          <button type="button" class="btn btn-outline btn-sm" onclick="GuestEditor.resetCopyToOriginal()">↺ Reset Text</button>
-          <button type="button" class="btn btn-outline btn-sm" onclick="GuestEditor.renderPreview()">👁️ Refresh Preview</button>
-          <button type="button" id="btn-guest-download-pdf" class="btn btn-primary btn-sm" onclick="GuestEditor.downloadEditedPDF()">⬇ Download Edited PDF</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="GuestEditor.resetCopyToOriginal()">↺ Reset Fields</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="GuestEditor.renderPreview()">👁️ Preview Report</button>
+          <button type="button" id="btn-guest-save-generate-report" class="btn btn-primary btn-sm" onclick="GuestEditor.requestSaveAndGenerateReport()">💾 Generate Report / Save Report</button>
         </div>
       </div>
+
+      <div id="guest-saved-reports-container">${this._buildSavedReportsHtml()}</div>
 
       ${groups.map(grp => `
         <div class="form-card" style="margin-bottom:16px;">
@@ -709,7 +981,7 @@ const GuestEditor = {
 
       <div id="guest-preview-wrap" class="form-card" style="display:none; margin-bottom:24px;">
         <div class="form-card-header">
-          <span class="form-card-title">Edited Recipient Copy — Live A4 Preview</span>
+          <span class="form-card-title">Final Report — Live A4 Preview</span>
         </div>
         <div class="form-card-body" style="background:#cbd5e1; padding:20px; overflow-x:auto;">
           <div id="guest-report-preview-container" class="report-preview-canvas"></div>

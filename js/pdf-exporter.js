@@ -29,6 +29,30 @@ const PDFExporter = {
     return links;
   },
 
+  // Collects JPEG inspection photo placements on a rendered A4 .report-page in millimeters (Single Image Resource Architecture)
+  _extractPageJpegPlacementsMm(pageEl) {
+    if (!pageEl || typeof pageEl.querySelectorAll !== 'function') return [];
+    const pageRect = pageEl.getBoundingClientRect();
+    if (!pageRect || pageRect.width <= 0 || pageRect.height <= 0) return [];
+    const placements = [];
+    pageEl.querySelectorAll('.cover-illustration-box img, .photo-evidence-img').forEach(imgEl => {
+      const src = imgEl.getAttribute('src') || '';
+      if (!/^data:image\/jpe?g;base64,[A-Za-z0-9+/=\r\n]+$/i.test(src.trim())) return;
+      const r = imgEl.getBoundingClientRect();
+      if (!r || r.width <= 1 || r.height <= 1) return;
+      placements.push({
+        el: imgEl,
+        origVisibility: imgEl.style.visibility || '',
+        src: src.trim(),
+        xMm: Math.max(0, ((r.left - pageRect.left) / pageRect.width) * 210),
+        yMm: Math.max(0, ((r.top - pageRect.top) / pageRect.height) * 297),
+        wMm: Math.min(210, (r.width / pageRect.width) * 210),
+        hMm: Math.min(297, (r.height / pageRect.height) * 297)
+      });
+    });
+    return placements;
+  },
+
   // Triggers browser print-to-pdf dialog with optimized page styling
   printToPDF() {
     // Force final state synchronization before printing
@@ -124,7 +148,7 @@ const PDFExporter = {
         }
 
         // Standard A4 dimensions: 210mm x 297mm (794px x 1123px at 96 DPI)
-        // Scale 1.8 provides crisp 200+ DPI vector/text quality while reducing canvas RAM by 40%
+        // Preserve original scale 1.8 (200+ DPI quality) and JPEG quality 0.92
         const opt = {
           margin: 0,
           filename: filename,
@@ -147,33 +171,57 @@ const PDFExporter = {
           jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait', compress: true }
         };
 
-        // Capture clickable link coordinates before canvas rendering while pages are laid out cleanly
+        // Capture clickable link coordinates and Single-Resource JPEG photo placements while pages are laid out cleanly
         const allPageLinks = !isGuestExport
           ? pages.map(pageEl => this._extractPageLinksMm(pageEl))
           : [];
+        const allPageJpegs = pages.map(pageEl => this._extractPageJpegPlacementsMm(pageEl));
+        const photoAliasMap = new Map();
+        const embeddedJpegSrcSet = new Set();
 
-        // STEP 1: Process Page 1 and initialize master PDF instance
+        const drawPageJpegs = (pdfDoc, items) => {
+          if (!Array.isArray(items) || items.length === 0) return;
+          items.forEach(item => {
+            try {
+              let alias = photoAliasMap.get(item.src);
+              if (!alias) {
+                alias = `thendral_ph_${photoAliasMap.size}`;
+                photoAliasMap.set(item.src, alias);
+              }
+              pdfDoc.addImage(item.src, 'JPEG', item.xMm, item.yMm, item.wMm, item.hMm, alias, 'NONE');
+              embeddedJpegSrcSet.add(item.src);
+            } catch (imgErr) {
+              console.warn('Single-resource photo draw fallback notice:', imgErr);
+            }
+          });
+        };
+
+        // STEP 1: Process Page 1 and initialize master PDF instance (hide placed JPEGs only during chrome raster capture)
         if (btn) {
           btn.innerHTML = `<span class="spinner-icon"></span> Processing Page 1 of ${pages.length}...`;
         }
         await new Promise(resolve => setTimeout(resolve, 40));
 
         const initWorker = window.html2pdf().set(opt);
-        await initWorker.from(pages[0]).toCanvas();
-        const firstCanvas = await initWorker.get('canvas');
-        
+        allPageJpegs[0].forEach(p => { p.el.style.visibility = 'hidden'; });
+        let firstCanvas;
+        try {
+          await initWorker.from(pages[0]).toCanvas();
+          firstCanvas = await initWorker.get('canvas');
+        } finally {
+          allPageJpegs[0].forEach(p => { p.el.style.visibility = p.origVisibility; });
+        }
+
         await initWorker.toPdf();
         const pdf = await initWorker.get('pdf');
 
-        // Reset to exactly 1 page
+        // Trim any 1px rounding overflow page; Page 1 chrome was already rendered by toPdf() above
         while (pdf.internal.getNumberOfPages() > 1) {
           pdf.deletePage(pdf.internal.getNumberOfPages());
         }
         pdf.setPage(1);
+        drawPageJpegs(pdf, allPageJpegs[0]);
 
-        // Render Page 1 image
-        const imgData0 = firstCanvas.toDataURL('image/jpeg', 0.92);
-        pdf.addImage(imgData0, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
         if (typeof pdf.link === 'function' && Array.isArray(allPageLinks[0])) {
           allPageLinks[0].forEach(l => {
             pdf.link(l.xMm, l.yMm, l.wMm, l.hMm, { url: l.url });
@@ -193,12 +241,20 @@ const PDFExporter = {
           await new Promise(resolve => setTimeout(resolve, 50));
 
           const pageWorker = window.html2pdf().set(opt);
-          await pageWorker.from(pages[i]).toCanvas();
-          const pageCanvas = await pageWorker.get('canvas');
+          const pageItems = allPageJpegs[i] || [];
+          pageItems.forEach(p => { p.el.style.visibility = 'hidden'; });
+          let pageCanvas;
+          try {
+            await pageWorker.from(pages[i]).toCanvas();
+            pageCanvas = await pageWorker.get('canvas');
+          } finally {
+            pageItems.forEach(p => { p.el.style.visibility = p.origVisibility; });
+          }
 
           pdf.addPage('a4', 'portrait');
           const pageImgData = pageCanvas.toDataURL('image/jpeg', 0.92);
           pdf.addImage(pageImgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+          drawPageJpegs(pdf, pageItems);
           if (typeof pdf.link === 'function' && Array.isArray(allPageLinks[i])) {
             allPageLinks[i].forEach(l => {
               pdf.link(l.xMm, l.yMm, l.wMm, l.hMm, { url: l.url });
@@ -215,7 +271,7 @@ const PDFExporter = {
         }
         await new Promise(resolve => setTimeout(resolve, 60));
 
-        // Embed immutable recipient-editing snapshot cleanly inside PDF metadata stream (zero visual impact)
+        // Embed V3 Single-Resource snapshot (JPEG photos reference PDF XObjects losslessly; non-JPEG/sigs use compact ASCII pool)
         const snapshotSource = (options && options.sourceData)
           || ((typeof window !== 'undefined' && window.app && elementId === 'report-preview-container' && window.app._viewingHistoryReportData) || null)
           || ((typeof window !== 'undefined' && window.app && window.app.currentData) || null);
@@ -226,7 +282,7 @@ const PDFExporter = {
               ? ReportTemplate.getSelectedTemplate(appTpl)
               : (appTpl || 'classic');
             const snapshot = this.buildImmutableSnapshot(snapshotSource, tplId);
-            const marker = this.encodeSnapshotMarker(snapshot);
+            const marker = this.encodeXObjectSnapshotMarker(snapshot, embeddedJpegSrcSet);
             if (marker) {
               pdf.addMetadata(marker, 'https://thendralwind.com/ns/snapshot/1.0/');
             }
@@ -293,6 +349,10 @@ const PDFExporter = {
 
   SNAPSHOT_MARKER_START: 'THENDRAL_SNAPSHOT_V1:',
   SNAPSHOT_MARKER_END: ':END_THENDRAL_SNAPSHOT',
+  SNAPSHOT_V2_START: 'THENDRAL_SNAPSHOT_V2:',
+  SNAPSHOT_V2_END: ':END_THENDRAL_SNAPSHOT_V2',
+  SNAPSHOT_V3_START: 'THENDRAL_SNAPSHOT_V3:',
+  SNAPSHOT_V3_END: ':END_THENDRAL_SNAPSHOT_V3',
   MAX_IMPORT_PDF_BYTES: 80 * 1024 * 1024,
   MAX_SNAPSHOT_JSON_BYTES: 50 * 1024 * 1024,
 
@@ -380,6 +440,218 @@ const PDFExporter = {
     return bytes;
   },
 
+  // Fast deterministic 64-bit binary stream fingerprint (dual FNV-1a 32-bit hashes)
+  _fingerprintBytes(bytes) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < bytes.length; i++) {
+      const b = bytes[i];
+      h1 ^= b;
+      h1 = Math.imul(h1, 0x01000193) >>> 0;
+      h2 ^= (b + ((i * 17) & 0xff)) & 0xff;
+      h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+    }
+    return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+  },
+
+  // Extracts all raw /DCTDecode JPEG Image XObject binary streams from an imported PDF keyed by "<len>_<fp>"
+  _extractJpegXObjectMap(bytes, latin1) {
+    const map = new Map();
+    const subtypeRe = /\/Subtype\s*\/Image\b/g;
+    let match;
+    while ((match = subtypeRe.exec(latin1)) !== null) {
+      const dictStart = latin1.lastIndexOf('<<', match.index);
+      const dictEnd = latin1.indexOf('>>', match.index);
+      if (dictStart === -1 || dictEnd === -1 || dictEnd < dictStart) continue;
+      // Ensure this /Subtype /Image belongs to the innermost object dictionary directly before stream
+      if (dictEnd - dictStart > 2048) continue;
+
+      const dict = latin1.slice(dictStart, dictEnd + 2);
+      if (!/\/Filter\s*(?:\[\s*)?\/DCTDecode\b/i.test(dict)) continue;
+
+      const afterDict = latin1.slice(dictEnd + 2, dictEnd + 32);
+      const streamHeaderMatch = afterDict.match(/^\s*stream(?:\r\n|\n)/);
+      if (!streamHeaderMatch) continue;
+
+      const streamStart = dictEnd + 2 + streamHeaderMatch[0].length;
+      if (streamStart + 4 >= bytes.length) continue;
+      // Verify JPEG SOI bytes (0xFF 0xD8)
+      if (bytes[streamStart] !== 0xFF || bytes[streamStart + 1] !== 0xD8) continue;
+
+      let streamLen = 0;
+      const lenMatch = dict.match(/\/Length\s+(\d+)\b/);
+      if (lenMatch) {
+        streamLen = parseInt(lenMatch[1], 10);
+      }
+      if (!streamLen || streamStart + streamLen > bytes.length) {
+        const endPos = latin1.indexOf('endstream', streamStart);
+        if (endPos === -1) continue;
+        let endTrim = endPos;
+        while (endTrim > streamStart && (bytes[endTrim - 1] === 0x0A || bytes[endTrim - 1] === 0x0D)) {
+          endTrim--;
+        }
+        streamLen = endTrim - streamStart;
+      }
+      if (streamLen <= 0 || streamStart + streamLen > bytes.length) continue;
+
+      const streamBytes = bytes.subarray(streamStart, streamStart + streamLen);
+      const key = `${streamBytes.length}_${this._fingerprintBytes(streamBytes)}`;
+      if (!map.has(key)) {
+        map.set(key, streamBytes);
+      }
+    }
+    return map;
+  },
+
+  // Encodes V3 Single-Resource snapshot: placed JPEG photos reference PDF XObject streams; PNG signatures/non-JPEG use compact ASCII pool
+  encodeXObjectSnapshotMarker(snapshot, embeddedJpegSrcSet = new Set()) {
+    const cloned = JSON.parse(JSON.stringify(snapshot));
+    const pool = [];
+    const urlToPoolIdx = new Map();
+    const xObjRefCache = new Map();
+
+    const addUrlToPool = (dataUrl) => {
+      if (!this._isSafePhotoUrl(dataUrl)) return -1;
+      const trimmed = dataUrl.trim();
+      if (urlToPoolIdx.has(trimmed)) return urlToPoolIdx.get(trimmed);
+      const commaIdx = trimmed.indexOf(';base64,');
+      if (commaIdx === -1) return -1;
+      const mime = trimmed.slice(5, commaIdx).toLowerCase();
+      const rawB64 = trimmed.slice(commaIdx + 8).replace(/[\r\n\s]/g, '');
+      if (!rawB64 || !/^[A-Za-z0-9+/=]+$/.test(rawB64)) return -1;
+      const mimeCode = mime === 'image/png' ? 'p' : (mime === 'image/webp' ? 'w' : 'j');
+      const idx = pool.length;
+      pool.push(`${mimeCode}:${rawB64}`);
+      urlToPoolIdx.set(trimmed, idx);
+      return idx;
+    };
+
+    const getJpegXObjRef = (dataUrl) => {
+      const trimmed = typeof dataUrl === 'string' ? dataUrl.trim() : '';
+      if (!trimmed || !embeddedJpegSrcSet || !embeddedJpegSrcSet.has(trimmed)) return null;
+      if (xObjRefCache.has(trimmed)) return xObjRefCache.get(trimmed);
+      const commaIdx = trimmed.indexOf(';base64,');
+      if (commaIdx === -1) return null;
+      const rawB64 = trimmed.slice(commaIdx + 8).replace(/[\r\n\s]/g, '');
+      try {
+        const rawBytes = this._base64ToBytes(rawB64);
+        const ref = { len: rawBytes.length, fp: this._fingerprintBytes(rawBytes) };
+        xObjRefCache.set(trimmed, ref);
+        return ref;
+      } catch (e) {
+        return null;
+      }
+    };
+
+    if (Array.isArray(cloned.photos)) {
+      cloned.photos = cloned.photos.map(p => {
+        if (!p || typeof p !== 'object') return p;
+        const copy = { ...p };
+        const xRef = getJpegXObjRef(copy.url);
+        if (xRef) {
+          copy.xObj = xRef;
+        } else {
+          const pIdx = addUrlToPool(copy.url);
+          if (pIdx >= 0) copy.p = pIdx;
+        }
+        delete copy.url;
+        return copy;
+      });
+    }
+    if (cloned.reportData && cloned.reportData.signatures && typeof cloned.reportData.signatures === 'object') {
+      const sigs = cloned.reportData.signatures;
+      if (sigs.engineerSigUrl) {
+        const sIdx = addUrlToPool(sigs.engineerSigUrl);
+        if (sIdx >= 0) {
+          sigs._engSigPool = sIdx;
+          delete sigs.engineerSigUrl;
+        }
+      }
+      if (sigs.reviewerSigUrl) {
+        const sIdx = addUrlToPool(sigs.reviewerSigUrl);
+        if (sIdx >= 0) {
+          sigs._revSigPool = sIdx;
+          delete sigs.reviewerSigUrl;
+        }
+      }
+    }
+
+    const headerJson = JSON.stringify(cloned);
+    const headerBytes = typeof TextEncoder !== 'undefined'
+      ? new TextEncoder().encode(headerJson)
+      : Uint8Array.from(Buffer.from(headerJson, 'utf8'));
+    if (headerBytes.length > this.MAX_SNAPSHOT_JSON_BYTES) {
+      throw new Error('Snapshot payload exceeds maximum supported bundle limit.');
+    }
+    const headerB64 = this._bytesToBase64(headerBytes);
+    const poolStr = pool.length > 0 ? '|' + pool.join('|') : '';
+    return `${this.SNAPSHOT_V3_START}${headerB64}${poolStr}${this.SNAPSHOT_V3_END}`;
+  },
+
+  // Encodes snapshot cleanly with zero double-Base64 bloat and deduplicated image binary pool (V2 compact ASCII, lossless quality)
+  encodeCompactSnapshotMarker(snapshot) {
+    const cloned = JSON.parse(JSON.stringify(snapshot));
+    const pool = [];
+    const urlToPoolIdx = new Map();
+
+    const addUrlToPool = (dataUrl) => {
+      if (!this._isSafePhotoUrl(dataUrl)) return -1;
+      const trimmed = dataUrl.trim();
+      if (urlToPoolIdx.has(trimmed)) return urlToPoolIdx.get(trimmed);
+      const commaIdx = trimmed.indexOf(';base64,');
+      if (commaIdx === -1) return -1;
+      const mime = trimmed.slice(5, commaIdx).toLowerCase();
+      const rawB64 = trimmed.slice(commaIdx + 8).replace(/[\r\n\s]/g, '');
+      if (!rawB64 || !/^[A-Za-z0-9+/=]+$/.test(rawB64)) return -1;
+      const mimeCode = mime === 'image/png' ? 'p' : (mime === 'image/webp' ? 'w' : 'j');
+      const idx = pool.length;
+      pool.push(`${mimeCode}:${rawB64}`);
+      urlToPoolIdx.set(trimmed, idx);
+      return idx;
+    };
+
+    if (Array.isArray(cloned.photos)) {
+      cloned.photos = cloned.photos.map(p => {
+        if (!p || typeof p !== 'object') return p;
+        const copy = { ...p };
+        const pIdx = addUrlToPool(copy.url);
+        if (pIdx >= 0) {
+          copy.p = pIdx;
+        }
+        delete copy.url;
+        return copy;
+      });
+    }
+    if (cloned.reportData && cloned.reportData.signatures && typeof cloned.reportData.signatures === 'object') {
+      const sigs = cloned.reportData.signatures;
+      if (sigs.engineerSigUrl) {
+        const sIdx = addUrlToPool(sigs.engineerSigUrl);
+        if (sIdx >= 0) {
+          sigs._engSigPool = sIdx;
+          delete sigs.engineerSigUrl;
+        }
+      }
+      if (sigs.reviewerSigUrl) {
+        const sIdx = addUrlToPool(sigs.reviewerSigUrl);
+        if (sIdx >= 0) {
+          sigs._revSigPool = sIdx;
+          delete sigs.reviewerSigUrl;
+        }
+      }
+    }
+
+    const headerJson = JSON.stringify(cloned);
+    const headerBytes = typeof TextEncoder !== 'undefined'
+      ? new TextEncoder().encode(headerJson)
+      : Uint8Array.from(Buffer.from(headerJson, 'utf8'));
+    if (headerBytes.length > this.MAX_SNAPSHOT_JSON_BYTES) {
+      throw new Error('Snapshot payload exceeds maximum supported bundle limit.');
+    }
+    const headerB64 = this._bytesToBase64(headerBytes);
+    const poolStr = pool.length > 0 ? '|' + pool.join('|') : '';
+    return `${this.SNAPSHOT_V2_START}${headerB64}${poolStr}${this.SNAPSHOT_V2_END}`;
+  },
+
   encodeSnapshotMarker(snapshot) {
     const jsonStr = JSON.stringify(snapshot);
     const bytes = typeof TextEncoder !== 'undefined'
@@ -392,7 +664,7 @@ const PDFExporter = {
     return `${this.SNAPSHOT_MARKER_START}${b64}${this.SNAPSHOT_MARKER_END}`;
   },
 
-  // Safely extracts and validates embedded recipient snapshot from an untrusted imported PDF ArrayBuffer/Uint8Array
+  // Safely extracts and validates embedded recipient snapshot (V2 compact or legacy V1) from an untrusted PDF buffer
   extractReportSnapshotFromPDF(inputBuffer) {
     if (!inputBuffer) {
       throw new Error('No PDF file bytes provided.');
@@ -414,33 +686,128 @@ const PDFExporter = {
       ? new TextDecoder('latin1').decode(bytes)
       : Buffer.from(bytes).toString('latin1');
 
-    const startIdx = latin1.indexOf(this.SNAPSHOT_MARKER_START);
-    if (startIdx === -1) {
-      throw new Error('This PDF does not contain embedded editable Thendral report data. Please ask the sender to generate and send a new PDF using the updated export.');
-    }
-    const payloadStart = startIdx + this.SNAPSHOT_MARKER_START.length;
-    const endIdx = latin1.indexOf(this.SNAPSHOT_MARKER_END, payloadStart);
-    if (endIdx === -1 || endIdx <= payloadStart) {
-      throw new Error('Embedded report payload is corrupted or truncated.');
-    }
-
-    const rawB64 = latin1.slice(payloadStart, endIdx).replace(/[\r\n\s]/g, '');
-    if (!rawB64 || !/^[A-Za-z0-9+/=]+$/.test(rawB64)) {
-      throw new Error('Embedded report payload failed integrity validation.');
-    }
-
     let parsed;
-    try {
-      const jsonBytes = this._base64ToBytes(rawB64);
-      if (jsonBytes.length > this.MAX_SNAPSHOT_JSON_BYTES) {
-        throw new Error('Decoded payload exceeds maximum allowed size.');
+    const v3StartIdx = latin1.indexOf(this.SNAPSHOT_V3_START);
+    const v2StartIdx = latin1.indexOf(this.SNAPSHOT_V2_START);
+    if (v3StartIdx !== -1 || v2StartIdx !== -1) {
+      const isV3 = v3StartIdx !== -1;
+      const startMarker = isV3 ? this.SNAPSHOT_V3_START : this.SNAPSHOT_V2_START;
+      const endMarker = isV3 ? this.SNAPSHOT_V3_END : this.SNAPSHOT_V2_END;
+      const payloadStart = (isV3 ? v3StartIdx : v2StartIdx) + startMarker.length;
+      const endIdx = latin1.indexOf(endMarker, payloadStart);
+      if (endIdx === -1 || endIdx <= payloadStart) {
+        throw new Error('Embedded report payload is corrupted or truncated.');
       }
-      const jsonStr = typeof TextDecoder !== 'undefined'
-        ? new TextDecoder('utf-8', { fatal: true }).decode(jsonBytes)
-        : Buffer.from(jsonBytes).toString('utf8');
-      parsed = JSON.parse(jsonStr);
-    } catch (parseErr) {
-      throw new Error('Embedded report JSON is malformed or unreadable.');
+      const segments = latin1.slice(payloadStart, endIdx).replace(/[\r\n\s]/g, '').split('|');
+      const headerB64 = segments[0];
+      if (!headerB64 || !/^[A-Za-z0-9+/=]+$/.test(headerB64)) {
+        throw new Error('Embedded report payload failed integrity validation.');
+      }
+      try {
+        const jsonBytes = this._base64ToBytes(headerB64);
+        if (jsonBytes.length > this.MAX_SNAPSHOT_JSON_BYTES) {
+          throw new Error('Decoded payload exceeds maximum allowed size.');
+        }
+        const jsonStr = typeof TextDecoder !== 'undefined'
+          ? new TextDecoder('utf-8', { fatal: true }).decode(jsonBytes)
+          : Buffer.from(jsonBytes).toString('utf8');
+        parsed = JSON.parse(jsonStr);
+      } catch (parseErr) {
+        throw new Error('Embedded report JSON is malformed or unreadable.');
+      }
+
+      const poolUrls = [];
+      for (let i = 1; i < segments.length; i++) {
+        const seg = segments[i];
+        const colonIdx = seg.indexOf(':');
+        if (colonIdx !== 1) {
+          poolUrls.push('');
+          continue;
+        }
+        const code = seg.slice(0, 1);
+        const b64Body = seg.slice(2);
+        const mime = code === 'p' ? 'image/png' : (code === 'w' ? 'image/webp' : (code === 'j' ? 'image/jpeg' : ''));
+        if (!mime || !b64Body || !/^[A-Za-z0-9+/=]+$/.test(b64Body)) {
+          poolUrls.push('');
+          continue;
+        }
+        poolUrls.push(`data:${mime};base64,${b64Body}`);
+      }
+
+      const xObjMap = isV3 ? this._extractJpegXObjectMap(bytes, latin1) : null;
+      const xObjRestoredUrls = new Map();
+
+      if (parsed && Array.isArray(parsed.photos)) {
+        parsed.photos.forEach(p => {
+          if (!p || typeof p !== 'object') return;
+          if (isV3 && p.xObj && typeof p.xObj.len === 'number' && typeof p.xObj.fp === 'string') {
+            const key = `${p.xObj.len}_${p.xObj.fp}`;
+            let restored = xObjRestoredUrls.get(key);
+            if (!restored) {
+              const rawStream = xObjMap.get(key);
+              if (rawStream && rawStream.length === p.xObj.len) {
+                restored = `data:image/jpeg;base64,${this._bytesToBase64(rawStream)}`;
+                xObjRestoredUrls.set(key, restored);
+              }
+            }
+            if (restored) {
+              p.url = restored;
+              delete p.xObj;
+              return;
+            }
+            if (typeof p.p === 'number' && p.p >= 0 && p.p < poolUrls.length) {
+              p.url = poolUrls[p.p];
+              delete p.p;
+              delete p.xObj;
+              return;
+            }
+            throw new Error('Embedded PDF photo resource is missing or was modified.');
+          }
+          if (typeof p.p === 'number' && p.p >= 0 && p.p < poolUrls.length) {
+            p.url = poolUrls[p.p];
+            delete p.p;
+          }
+        });
+      }
+      if (parsed && parsed.reportData && parsed.reportData.signatures && typeof parsed.reportData.signatures === 'object') {
+        const sigs = parsed.reportData.signatures;
+        if (typeof sigs._engSigPool === 'number' && sigs._engSigPool >= 0 && sigs._engSigPool < poolUrls.length) {
+          sigs.engineerSigUrl = poolUrls[sigs._engSigPool];
+          delete sigs._engSigPool;
+        }
+        if (typeof sigs._revSigPool === 'number' && sigs._revSigPool >= 0 && sigs._revSigPool < poolUrls.length) {
+          sigs.reviewerSigUrl = poolUrls[sigs._revSigPool];
+          delete sigs._revSigPool;
+        }
+      }
+    } else {
+      const startIdx = latin1.indexOf(this.SNAPSHOT_MARKER_START);
+      if (startIdx === -1) {
+        throw new Error('This PDF does not contain embedded editable Thendral report data. Please ask the sender to generate and send a new PDF using the updated export.');
+      }
+      const payloadStart = startIdx + this.SNAPSHOT_MARKER_START.length;
+      const endIdx = latin1.indexOf(this.SNAPSHOT_MARKER_END, payloadStart);
+      if (endIdx === -1 || endIdx <= payloadStart) {
+        throw new Error('Embedded report payload is corrupted or truncated.');
+      }
+
+      const rawB64 = latin1.slice(payloadStart, endIdx).replace(/[\r\n\s]/g, '');
+      if (!rawB64 || !/^[A-Za-z0-9+/=]+$/.test(rawB64)) {
+        throw new Error('Embedded report payload failed integrity validation.');
+      }
+
+      try {
+        const jsonBytes = this._base64ToBytes(rawB64);
+        if (jsonBytes.length > this.MAX_SNAPSHOT_JSON_BYTES) {
+          throw new Error('Decoded payload exceeds maximum allowed size.');
+        }
+        const jsonStr = typeof TextDecoder !== 'undefined'
+          ? new TextDecoder('utf-8', { fatal: true }).decode(jsonBytes)
+          : Buffer.from(jsonBytes).toString('utf8');
+        parsed = JSON.parse(jsonStr);
+      } catch (parseErr) {
+        throw new Error('Embedded report JSON is malformed or unreadable.');
+      }
     }
 
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {

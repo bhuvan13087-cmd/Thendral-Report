@@ -14,8 +14,8 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
 
   <!-- Application Stylesheets -->
-  <link rel="stylesheet" href="styles/main.css?v=3.3.0">
-  <link rel="stylesheet" href="styles/print.css?v=3.1.7">
+  <link rel="stylesheet" href="styles/main.css?v=3.3.1">
+  <link rel="stylesheet" href="styles/print.css?v=3.1.8">
 
   <!-- Early Persistent Session & Public Guest Route Initializer -->
   <script>
@@ -185,6 +185,30 @@
       <div id="guest-status-banner" class="guest-status-banner" style="display:none;"></div>
       <div id="guest-editor-workspace-body"></div>
     </main>
+
+    <!-- Guest Save & Generate Final Report Confirmation Modal -->
+    <div id="guest-save-confirm-modal" class="app-modal-overlay guest-confirm-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="guest-save-confirm-title">
+      <div class="app-modal-content" style="max-width: 440px;">
+        <div class="app-modal-header">
+          <div class="app-modal-title" id="guest-save-confirm-title">
+            <span>💾</span> Confirm Save &amp; Generate Report
+          </div>
+          <button type="button" class="btn-delete-item" onclick="GuestEditor.closeSaveConfirmModal()" aria-label="Close">✕</button>
+        </div>
+        <div class="app-modal-body" style="padding: 20px;">
+          <p id="guest-save-confirm-msg" style="font-size: 0.92rem; color: var(--text-dark); font-weight: 600; margin: 0 0 8px;">
+            Are you sure you want to save your changes and generate the final PDF report?
+          </p>
+          <p style="font-size: 0.8rem; color: var(--text-muted); margin: 0;">
+            Your copy will be saved separately in this browser's local storage and will not alter the sender's original report.
+          </p>
+        </div>
+        <div class="app-modal-footer">
+          <button type="button" class="btn btn-outline" id="btn-guest-save-cancel" onclick="GuestEditor.closeSaveConfirmModal()">Cancel</button>
+          <button type="button" class="btn btn-primary" id="btn-guest-save-confirm" onclick="GuestEditor.confirmSaveAndGenerateReport()">Confirm &amp; Generate PDF</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Full Service Report Workspace Layout (Guarded until authenticated) -->
@@ -2845,10 +2869,10 @@
   <script src="js/photo-manager.js?v=3.2.4"></script>
   <script src="js/sample-data.js?v=3.1.2"></script>
   <script src="js/logo-data.js?v=3.1.1"></script>
-  <script src="js/report-template.js?v=3.2.3"></script>
-  <script src="js/pdf-exporter.js?v=3.2.4"></script>
+  <script src="js/report-template.js?v=3.2.4"></script>
+  <script src="js/pdf-exporter.js?v=3.2.6"></script>
   <script src="js/app.js?v=3.3.5"></script>
-  <script src="js/guest-editor.js?v=1.0.2"></script>
+  <script src="js/guest-editor.js?v=1.0.3"></script>
 
 </body>
 </html>

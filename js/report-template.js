@@ -424,7 +424,6 @@ class ReportTemplate {
         <span class="doc-id-item font-mono">GEARBOX S/N: <strong>${serialNo}</strong></span>
         <span class="doc-id-sep">•</span>
         <span class="doc-id-date">REPORT DATE: ${reportDate}</span>
-        ${(data && data._isRecipientCopy) ? '<span class="doc-id-sep">•</span><span class="recipient-copy-tag">EDITED RECIPIENT COPY</span>' : ''}
       </div>
     `;
   }
@@ -440,10 +439,9 @@ class ReportTemplate {
   // STANDARD PAGE FOOTER WITH DYNAMIC TOTAL PAGES
   // ==========================================
   static renderFooter(pageNum, totalPages, data) {
-    const recipientNote = (data && data._isRecipientCopy) ? ' • Edited Recipient Copy (Not Original Released Report)' : '';
     return `
       <div class="report-page-footer">
-        <span class="footer-page-num">Page ${pageNum}${recipientNote}</span>
+        <span class="footer-page-num">Page ${pageNum}</span>
       </div>
     `;
   }
@@ -524,7 +522,6 @@ class ReportTemplate {
             <div class="cover-title-section">
               <h1 class="cover-doc-title">SERVICE REPORT</h1>
               <div class="cover-gearbox-id">${gearboxIdHtml}</div>
-              ${(data && data._isRecipientCopy) ? '<div class="recipient-cover-notice">EDITED RECIPIENT COPY — TEXT ONLY (ORIGINAL PHOTOS & TEMPLATE PRESERVED)</div>' : ''}
             </div>
 
             <!-- Executive Metadata Table -->

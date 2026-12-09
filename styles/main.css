@@ -7028,6 +7028,58 @@ textarea.form-control {
   margin-top: 2px;
 }
 
+.guest-confirm-modal-overlay {
+  z-index: 1000010 !important;
+}
+
+.guest-saved-reports-card {
+  max-width: 780px;
+  margin: 0 auto 24px;
+  background: #ffffff;
+  border: 1px solid #e2dfd9;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 4px 14px rgba(15, 29, 68, 0.05);
+}
+
+.guest-saved-list {
+  display: flex;
+  flex-direction: column;
+  divide-y: 1px solid #e2e8f0;
+}
+
+.guest-saved-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid #f1f5f9;
+  flex-wrap: wrap;
+}
+
+.guest-saved-row.is-active {
+  background: #f0f9ff;
+}
+
+.guest-saved-meta-main {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #0f1d44;
+}
+
+.guest-saved-meta-sub {
+  font-size: 0.78rem;
+  color: #64748b;
+  margin-top: 2px;
+}
+
+.guest-saved-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
 /* History Edit Mode Banner & Category-Based Photo Placeholders */
 .history-edit-session-banner {
   display: flex;
